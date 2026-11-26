@@ -1,0 +1,17 @@
+services:
+  backend:
+    environment:
+      FORWARDED_ALLOW_IPS: "172.30.29.2,172.30.29.4"
+
+  tunnel-proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports:
+      - "127.0.0.1:${TUNNEL_PORT:-8081}:8081"
+    volumes:
+      - ./deploy/Caddyfile.tunnel:/etc/caddy/Caddyfile:ro
+    depends_on:
+      frontend:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: 172.30.29.4

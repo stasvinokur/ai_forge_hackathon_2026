@@ -1,9 +1,9 @@
 .DEFAULT_GOAL := dev
-.PHONY: mocks mocks-stop mocks-test backend frontend dev lint test check-llm manuals index-pages index-chunks index-embeddings index search eval-retrieval eval-agent
+.PHONY: mocks mocks-stop mocks-test backend frontend dev up down logs lint test check-llm manuals index-pages index-chunks index-embeddings index search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
 
 UV_RUN = uv run --no-env-file
 BACKEND_RUN = $(UV_RUN) --locked
-MOCK_RUN = $(UV_RUN) --no-project --python 3.14 --with-requirements requirements.txt
+MOCK_RUN = $(UV_RUN) --no-project --python 3.14 --with-requirements ../deploy/mocks/requirements.lock
 
 # Проверяем, что процесс из PID-файла держит открытым лог этой заглушки.
 define mock_services
@@ -75,6 +75,15 @@ frontend:
 dev: mocks
 	$(MAKE) -j2 backend frontend
 
+up:
+	docker compose up -d --build --wait frontend
+
+down:
+	docker compose --profile '*' down
+
+logs:
+	docker compose --profile '*' logs -f
+
 lint:
 	cd backend && $(BACKEND_RUN) ruff check . && $(BACKEND_RUN) pyright && $(BACKEND_RUN) lint-imports
 	cd frontend && pnpm run lint && pnpm run typecheck
@@ -111,3 +120,9 @@ eval-retrieval:
 
 eval-agent:
 	cd backend && $(if $(MODEL),LLM_MODEL="$(MODEL)") $(BACKEND_RUN) python -u ../eval/run_eval.py --mode agent $(if $(PHASE),--phase "$(PHASE)")
+
+eval-heldout-retrieval:
+	cd backend && $(BACKEND_RUN) python ../eval/run_eval.py --set heldout --mode retrieval
+
+eval-heldout-agent:
+	cd backend && $(if $(MODEL),LLM_MODEL="$(MODEL)") $(BACKEND_RUN) python -u ../eval/run_eval.py --set heldout --mode agent $(if $(PHASE),--phase "$(PHASE)")

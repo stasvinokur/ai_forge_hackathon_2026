@@ -1,22 +1,171 @@
 x-mock: &mock
-  image: ghcr.io/astral-sh/uv:python3.14-trixie-slim
+  build: ./deploy/mocks
   working_dir: /mocks
   volumes:
     - ./mocks:/mocks:ro
   environment:
     PYTHONDONTWRITEBYTECODE: "1"
   init: true
-  entrypoint: [uv, run, --no-env-file, --no-project, --python, "3.14", --with-requirements, requirements.txt, uvicorn]
+
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 3s
+  start_period: 10s
+  retries: 12
 
 services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/api/health]
+    networks:
+      default:
+        ipv4_address: 172.30.29.2
+
+  backend:
+    build: &backend-build
+      context: .
+      dockerfile: backend/Dockerfile
+    command: [uvicorn, mechanic.bootstrap:app, --host, 0.0.0.0, --port, "8000", --proxy-headers]
+    env_file: .env
+    environment:
+      MOCK_ML_URL: http://mock-ml:8001
+      MOCK_TOIR_URL: http://mock-toir:8002
+      VEHICLES_PATH: /app/mocks/data/vehicles.json
+      FAULT_TYPES_PATH: /app/mocks/data/fault_types.json
+      FORWARDED_ALLOW_IPS: "172.30.29.2"
+      LLM_PRICING_PATH: /etc/mechanic/pricing.yaml
+      DATABASE_PATH: /app/var/mechanic.sqlite
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - "./mocks/data:/app/mocks/data:ro"
+      - &config-bind
+        type: bind
+        source: ${CONFIG_SOURCE_DIR:-./config}
+        target: /etc/mechanic
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${INDEX_SOURCE_DIR:-./data/index}
+        target: /app/index
+        read_only: true
+        bind:
+          create_host_path: false
+      - "${MANUALS_SOURCE_DIR:-./data/manuals}:/app/data/manuals:ro"
+      - "var:/app/var"
+    depends_on:
+      var-init:
+        condition: service_completed_successfully
+      mock-ml:
+        condition: service_healthy
+      mock-toir:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+
+  var-init:
+    image: ghcr.io/astral-sh/uv:python3.14-trixie-slim@sha256:b093dbbd7963c765325ecdf866d42915f5327e135569f9dae9c77cac63559bf2
+    user: "0:0"
+    read_only: true
+    entrypoint: [chown, -R, "10001:10001", /app/var]
+    volumes:
+      - "var:/app/var"
+
+  manuals:
+    build: *backend-build
+    profiles: [manuals]
+    command: [python, /app/scripts/fetch_manuals.py]
+    volumes:
+      - *config-bind
+      - type: bind
+        source: ${MANUALS_SOURCE_DIR:-./data/manuals}
+        target: /app/data/manuals
+        bind:
+          create_host_path: false
+
   mock-ml:
     <<: *mock
     command: [mock_ml.app:app, --host, 0.0.0.0, --port, "8001"]
-    ports:
-      - "127.0.0.1:8001:8001"
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=2).close()"]
 
   mock-toir:
     <<: *mock
     command: [mock_toir.app:app, --host, 0.0.0.0, --port, "8002"]
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/health', timeout=2).close()"]
+
+  ollama:
+    image: &ollama-image ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
+    profiles: [ollama]
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD, ollama, list]
+
+  ollama-init:
+    image: *ollama-image
+    profiles: [ollama]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    command: [pull, bge-m3]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  searxng:
+    image: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
+    profiles: [searxng]
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      <<: *healthcheck
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/healthz]
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    profiles: [https]
+    environment:
+      CADDY_DOMAIN: ${CADDY_DOMAIN:-localhost}
     ports:
-      - "127.0.0.1:8002:8002"
+      - "${CADDY_BIND_ADDRESS:-127.0.0.1}:80:80"
+      - "${CADDY_BIND_ADDRESS:-127.0.0.1}:443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: 172.30.29.3
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.29.0/24
+          ip_range: 172.30.29.128/25
+
+volumes:
+  var:
+  ollama:
+  caddy-data:
+  caddy-config:
