@@ -25,9 +25,12 @@ from mechanic.application.ports import (
     LLMToolCall,
     LLMUsage,
 )
+from mechanic.application.records import PartsOffer
 from mechanic.bootstrap import build_app
+from mechanic.domain.models import TicketDraft, TicketRequest
+from mechanic.infrastructure.http.searxng import SearxngPartsSearch
 from mechanic.infrastructure.pdf_renderer import PdfPageRenderer
-from mechanic.infrastructure.persistence.database import Database
+from mechanic.infrastructure.persistence.database import Database, append_audit
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
 from mechanic.infrastructure.settings import Settings
 
@@ -42,6 +45,8 @@ class ScriptedLLM:
         self.steps: deque[tuple[LLMToolCall, ...]] = deque()
         self.outage = False
         self.failures = 0
+        self.questions: list[str] = []
+        self.tool_messages: list[str] = []
 
     async def chat(
         self,
@@ -49,6 +54,12 @@ class ScriptedLLM:
         tools: Sequence[LLMTool] = (),
         tool_choice: str = "auto",
     ) -> LLMResult:
+        question = messages[1]["content"]
+        assert question is not None
+        self.questions.append(question)
+        self.tool_messages = [
+            message["content"] for message in messages if message["role"] == "tool"
+        ]
         if self.outage and not self.steps:
             self.failures += 1
             raise ConnectionError("Сбой соединения с LLM в тесте")
@@ -159,6 +170,63 @@ def _chat(
         ]
     assert events[-1][0] == "done"
     return events
+
+
+def test_parts_offers_reach_sse_and_chat_history_without_changing_draft(
+    workshop: Workshop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workshop.settings.parts_search_enabled = True
+    workshop.settings.searxng_url = "http://searxng:8080"
+    query = "236-1003016-Б Шпильки крепления головки цилиндров купить"
+    offer = PartsOffer(
+        title="Шпилька",
+        url="https://shop.example/stud",
+        domain="shop.example",
+        snippet="Деталь по обозначению 236-1003016-Б.",
+    )
+
+    async def search(
+        _: SearxngPartsSearch, incoming_query: str
+    ) -> tuple[PartsOffer, ...]:
+        assert incoming_query == query
+        return (offer,)
+
+    monkeypatch.setattr(SearxngPartsSearch, "search", search)
+    with TestClient(workshop.app) as client:
+        workshop.login(client)
+        _draft_turn(client, workshop)
+        before = client.get(STATE_PATH).json()["draft"]
+        assert before["state"] == "draft"
+        workshop.llm.steps.extend(
+            [
+                (_call("read_page", doc_id="yamz236_rk", pdf_page=48),),
+                (_call("search_parts", designation="236-1003016-Б"),),
+                (
+                    _call(
+                        "final_answer",
+                        kind="direct",
+                        sections={"answer": "В руководстве указаны шпильки крепления."},
+                        evidence_ids=["yamz236_rk:048:01"],
+                    ),
+                ),
+            ]
+        )
+        events = _chat(client, message="Где купить шпильки 236-1003016-Б?")
+        data = dict(events)
+        assert data["parts_offers"] == {
+            "designation": "236-1003016-Б",
+            "offers": [offer.model_dump(mode="json")],
+        }
+        assert "ticket_draft" not in data
+        assert client.get(STATE_PATH).json()["draft"] == before
+        history = client.get(
+            f"/api/chat/{VEHICLE}/messages", params={"session_id": SESSION}
+        ).json()
+        assert history[-1]["answer"] == {
+            **data["answer"],
+            "parts_offers": [data["parts_offers"]],
+        }
+    assert workshop.toir.requests == []
 
 
 def _draft_turn(
@@ -532,6 +600,76 @@ def test_c1_c2_c3_with_connection_failure(
     assert workshop.llm.failures == 4
 
 
+def test_vehicle_history_tool_includes_saved_ticket_and_draft(
+    client: TestClient, workshop: Workshop
+) -> None:
+    workshop.llm.outage = True
+    events = dict(
+        _chat(client, message="Подготовь черновик заявки.", draft_requested=True)
+    )
+    draft = events["ticket_draft"]
+    created = client.post(
+        f"/api/tickets/drafts/{draft['draft_id']}/confirm",
+        json={"revision": draft["revision"]},
+    ).json()
+    assert created["state"] == "created"
+    payload = TicketRequest.model_validate(draft["payload"])
+    database = Database(workshop.settings.database_path)
+    store = SQLiteMechanicStore(database)
+    for draft_id, vehicle_id in (
+        ("pending-draft", VEHICLE),
+        ("another-vehicle", "P348EE78"),
+    ):
+        store.save_draft(
+            TicketDraft(
+                draft_id=draft_id,
+                payload=payload.model_copy(update={"vehicle_id": vehicle_id}),
+            ),
+            login="mechanic",
+            inspection_confirmed=False,
+            cited_evidence=(),
+        )
+    workshop.llm.outage = False
+    workshop.llm.steps.extend(
+        [
+            (_call("get_vehicle_history"),),
+            (
+                _call(
+                    "final_answer",
+                    kind="direct",
+                    evidence_ids=[],
+                    sections={
+                        "answer": f"Ранее была создана заявка {created['ticket_id']}.",
+                    },
+                ),
+            ),
+        ]
+    )
+    answer = dict(_chat(client, message="Какие заявки уже оформляли для этой машины?"))[
+        "answer"
+    ]
+    assert created["ticket_id"] in answer["sections"]["answer"]
+    history = json.loads(workshop.llm.tool_messages[0])
+    assert {item["vehicle_id"] for item in history["checks"]} == {VEHICLE}
+    tickets = {item["draft_id"]: item for item in history["tickets"]}
+    assert set(tickets) == {draft["draft_id"], "pending-draft"}
+    sent = tickets[draft["draft_id"]]
+    assert (
+        sent["ticket_id"],
+        sent["state"],
+        sent["anomaly_type"],
+        sent["session_id"],
+    ) == (
+        created["ticket_id"],
+        "created",
+        "F02",
+        SESSION,
+    )
+    assert sent["created_at"] and tickets["pending-draft"]["created_at"]
+    assert tickets["pending-draft"]["ticket_id"] is None
+    assert tickets["pending-draft"]["state"] == "draft"
+
+
 def test_chat_audits_final_validation_without_echoing_model_input(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -567,6 +705,80 @@ def test_chat_audits_final_validation_without_echoing_model_input(
         == "Аргументы final_answer не прошли проверку (extra_forbidden)."
     )
     assert marker not in str(audit.details)
+
+
+def test_chat_masks_question_in_audit_and_history_only(
+    client: TestClient, workshop: Workshop
+) -> None:
+    address = "demo@example.test"
+    answer = f"Сверьте давление с руководством. Для связи: {address}."
+    question = (
+        f"Какое нормальное давление масла? Телефон +7 (900) 123-45-67, почта {address}, "
+        "карта 4111 1111 1111 1111, номер документа № AB-123456, токен: учебное-значение."
+    )
+    expected = (
+        "Какое нормальное давление масла? Телефон [скрыто], почта [скрыто], "
+        "карта [скрыто], номер документа № [скрыто], токен: [скрыто]."
+    )
+    workshop.llm.steps.extend(
+        [
+            (_call("read_page", doc_id="yamz236_re", pdf_page=19),),
+            (
+                _call(
+                    "final_answer",
+                    kind="direct",
+                    sections={"answer": answer},
+                    evidence_ids=[PRESSURE],
+                ),
+            ),
+        ]
+    )
+    events = dict(_chat(client, message=question))
+    assert workshop.llm.questions == [question, question]
+    assert events["answer"]["sections"]["answer"] == answer
+
+    # Пользователь с другой ролью видит ту же историю машины.
+    workshop.login(client, chief=True)
+    history = client.get(
+        f"/api/chat/{VEHICLE}/messages", params={"session_id": SESSION}
+    ).json()
+    assert [row["text"] for row in history] == [expected, answer]
+    (entry,) = client.get(
+        "/api/audit", params={"vehicle_id": VEHICLE, "event": "agent_turn"}
+    ).json()
+    assert entry["question"] == expected
+
+
+def test_audit_filters_before_pagination(client: TestClient, workshop: Workshop) -> None:
+    database = Database(workshop.settings.database_path)
+    with database.connect() as conn:
+        ts = datetime.now(UTC).isoformat()
+        for index in range(3):
+            append_audit(
+                conn,
+                ts,
+                "mechanic-test",
+                "agent_turn",
+                {"vehicle_id": VEHICLE, "question": f"Вопрос {index}"},
+            )
+        for _ in range(101):
+            append_audit(conn, ts, "mechanic-test", "agent_turn", {"vehicle_id": "OTHER"})
+            append_audit(conn, ts, "mechanic-test", "ticket_created", {"vehicle_id": VEHICLE})
+
+    workshop.login(client, chief=True)
+    params = {"vehicle_id": VEHICLE, "event": "agent_turn", "limit": 2}
+    first = client.get("/api/audit", params=params)
+    second = client.get("/api/audit", params={**params, "offset": 2})
+    assert first.status_code == second.status_code == 200
+    assert [row["question"] for row in first.json()] == ["Вопрос 2", "Вопрос 1"]
+    assert [row["question"] for row in second.json()] == ["Вопрос 0"]
+    assert client.get("/api/audit", params={**params, "offset": 3}).json() == []
+    by_vehicle = client.get(f"/api/audit?vehicle_id={VEHICLE}&limit=1").json()
+    by_event = client.get("/api/audit?event=agent_turn&limit=1").json()
+    assert by_vehicle[0]["event"] == "ticket_created"
+    assert by_event[0]["vehicle_id"] == "OTHER"
+    for query in ("offset=-1", "limit=0", "offset=9223372036854775808"):
+        assert client.get(f"/api/audit?{query}").status_code == 422
 
 
 def test_c3_failed_check_has_grey_verdict_and_no_draft(

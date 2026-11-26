@@ -46,7 +46,7 @@ from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
 from mechanic.infrastructure.http.toir import ToirHttpClient
 from mechanic.infrastructure.persistence import database as database_module
 from mechanic.infrastructure.persistence.auth import SQLiteAuthStore
-from mechanic.infrastructure.persistence.database import Database
+from mechanic.infrastructure.persistence.database import Database, append_audit
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -491,7 +491,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         SQLiteAuthStore(database).append(_USER.login, "login", {})
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (5,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
         tables = {
             name
             for (name,) in conn.execute(
@@ -509,3 +509,36 @@ def test_upgrade_from_auth_v2_preserves_audit(
     }
     (audit,) = SQLiteMechanicStore(database).list_audit(limit=1)
     assert (audit.login, audit.event, audit.details) == (_USER.login, "login", {})
+
+
+def test_upgrade_masks_legacy_questions_in_both_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = Database(tmp_path / "from-v5.sqlite")
+    question = "Позвоните по номеру +7 (900) 123-45-67, почта demo@example.test."
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "_MIGRATIONS", database_module._MIGRATIONS[:5])
+        database.initialize()
+        with database.connect() as conn:
+            audit_id = append_audit(
+                conn,
+                datetime.now(UTC).isoformat(),
+                _USER.login,
+                "agent_turn",
+                {"vehicle_id": _VEHICLE, "session_id": _SESSION, "question": question},
+            )
+            conn.execute(
+                """
+                INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content)
+                VALUES (?, ?, ?, 'user', ?)
+                """,
+                (audit_id, _VEHICLE, _SESSION, json.dumps(question)),
+            )
+
+    database.initialize()
+    store = SQLiteMechanicStore(database)
+    (audit,) = store.list_audit(limit=1)
+    (message,) = store.list_messages(_VEHICLE, _SESSION)
+    assert audit.id == audit_id
+    expected = "Позвоните по номеру [скрыто], почта [скрыто]."
+    assert audit.details["question"] == message.text == expected

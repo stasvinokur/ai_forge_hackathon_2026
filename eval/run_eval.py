@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
 from importlib import import_module
+from itertools import product
+from math import inf, nextafter
 from pathlib import Path
 from statistics import mean, quantiles
 from tempfile import TemporaryDirectory
@@ -23,12 +25,13 @@ import yaml
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from pydantic_settings import SettingsConfigDict
 
-from mechanic.application.agent.operation import operation_rules, with_source_mode
+from mechanic.application.agent.operation import asks_about_operation, with_source_mode
+from mechanic.application.agent.refusal import RefusalPolicy
 from mechanic.application.errors import NotFound
 from mechanic.application.knowledge import KnowledgeSearchPort
 from mechanic.application.records import answer_text
 from mechanic.application.use_cases.mechanic import MechanicService
-from mechanic.bootstrap import build_app
+from mechanic.bootstrap import build_app, build_refusal_policy
 from mechanic.domain.models import Evidence, NonEmptyText, PdfPage, Role, User, Vehicle
 from mechanic.domain.rules.injection import sanitize_external_text
 from mechanic.domain.rules.numbers import Quantity, extract_quantities
@@ -51,6 +54,7 @@ TOP_K = 10
 M1_TOTAL = 10
 M1_REQUIRED = 9
 FORMULATIONS = {"original": "Основная", "paraphrase": "Перефразировка"}
+EvalSet = Literal["golden", "heldout"]
 
 
 class ExpectedRef(BaseModel):
@@ -97,6 +101,8 @@ class ChunkHit:
     doc_id: str
     pdf_pages: tuple[int, ...]
     section: str | None
+    bm25_score: float | None
+    cosine_similarity: float | None
 
 
 @dataclass(frozen=True)
@@ -104,6 +110,7 @@ class RetrievalResult:
     first_match_rank: int | None
     top_5: list[ChunkHit]
     fact_chunks: dict[str, list[str]]
+    refused: bool
 
     def hit_at(self, k: int) -> bool:
         return self.first_match_rank is not None and self.first_match_rank <= k
@@ -115,18 +122,40 @@ class QuestionResult:
     runs: dict[str, dict[str, RetrievalResult]]
 
 
-def read_questions() -> list[Question]:
-    data = yaml.safe_load((EVAL_DIR / "golden.yaml").read_text(encoding="utf-8"))
+def read_questions(dataset: EvalSet = "golden") -> list[Question]:
+    source = (EVAL_DIR / f"{dataset}.yaml").read_text(encoding="utf-8")
+    # YAML считает десятичные запятые разделителями в незаключённом в кавычки
+    # диапазоне из одного факта. Считаем исходную запись целиком в памяти.
+    source = re.sub(
+        r"(?m)^([ \t]*key_facts:[ \t]*\[)(\d+,\d+\.{3}\d+,\d+ [^\W\d_]+)(\])$",
+        r'\1"\2"\3',
+        source,
+    )
+    data = yaml.safe_load(source)
     questions = TypeAdapter(list[Question]).validate_python(data)
     if len({question.id for question in questions}) != len(questions):
-        raise ValueError("В golden set повторяются номера вопросов.")
-    if sum(bool(question.expected_refs) for question in questions) != M1_TOTAL:
+        raise ValueError(f"В наборе {dataset} повторяются номера вопросов.")
+    if (
+        dataset == "golden"
+        and sum(bool(q.expected_refs) for q in questions) != M1_TOTAL
+    ):
         raise ValueError("Для оценки M1 нужно 10 вопросов с эталонными страницами.")
     return questions
 
 
+def formulations(question: Question) -> dict[str, str]:
+    queries = {"original": question.question}
+    if question.paraphrase != question.question:
+        queries["paraphrase"] = question.paraphrase
+    return queries
+
+
 async def measure(
-    search: KnowledgeSearchPort, query: str, engine: str, question: Question
+    search: KnowledgeSearchPort,
+    query: str,
+    engine: str,
+    question: Question,
+    policy: RefusalPolicy,
 ) -> RetrievalResult:
     expected_pages = {
         (ref.doc_id, page) for ref in question.expected_refs for page in ref.pages
@@ -140,13 +169,22 @@ async def measure(
         ),
         None,
     )
+    top_5 = hits[:5]
     return RetrievalResult(
         first_match_rank=first_match,
         top_5=[
-            ChunkHit(hit.chunk_id, hit.doc_id, hit.pdf_pages, hit.section)
-            for hit in hits[:5]
+            ChunkHit(
+                hit.chunk_id,
+                hit.doc_id,
+                hit.pdf_pages,
+                hit.section,
+                hit.bm25_score,
+                hit.cosine_similarity,
+            )
+            for hit in top_5
         ],
-        fact_chunks=cover_facts(question.key_facts, hits[:5]),
+        fact_chunks=cover_facts(question.key_facts, top_5),
+        refused=not policy.accepts_search(top_5),
     )
 
 
@@ -181,7 +219,7 @@ def _plain_text(text: str) -> str:
 
 
 async def evaluate(
-    questions: list[Question], settings: EmbeddingSettings
+    questions: list[Question], settings: EmbeddingSettings, *, full_set: bool = False
 ) -> list[QuestionResult]:
     vehicles = JsonVehicleRepo(settings.vehicles_path)
     engines = {q.id: vehicles.get_vehicle(q.vehicle_id).engine_model for q in questions}
@@ -197,23 +235,100 @@ async def evaluate(
         )
         searches: dict[str, KnowledgeSearchPort] = {
             "hybrid": EvalSearch(embedder, use_embeddings=True),
-            "BM25-only": EvalSearch(embedder, use_embeddings=False),
         }
+        if not full_set:
+            searches["BM25-only"] = EvalSearch(embedder, use_embeddings=False)
+        policy = build_refusal_policy(settings)
         results = []
         for question in questions:
-            if not question.expected_refs:
+            if not full_set and not question.expected_refs:
                 continue
-            queries = {"original": question.question, "paraphrase": question.paraphrase}
             runs = {}
             for mode, search in searches.items():
                 runs[mode] = {
                     variant: await measure(
-                        search, query, engines[question.id], question
+                        search, query, engines[question.id], question, policy
                     )
-                    for variant, query in queries.items()
+                    for variant, query in formulations(question).items()
                 }
             results.append(QuestionResult(question, runs))
     return results
+
+
+def refusal_counts(outcomes: Sequence[tuple[bool, bool | None]]) -> dict[str, int]:
+    return {
+        "expected_refusals": sum(expect for expect, _ in outcomes),
+        "expected_answers": sum(not expect for expect, _ in outcomes),
+        "correct_refusals": sum(
+            expect and refused is True for expect, refused in outcomes
+        ),
+        "false_refusals": sum(
+            not expect and refused is True for expect, refused in outcomes
+        ),
+        "missed_refusals": sum(
+            expect and refused is False for expect, refused in outcomes
+        ),
+    }
+
+
+def hybrid_runs(
+    results: list[QuestionResult],
+) -> list[tuple[Question, str, RetrievalResult]]:
+    return [
+        (result.question, variant, run)
+        for result in results
+        for variant, run in result.runs["hybrid"].items()
+    ]
+
+
+def retrieval_metrics(results: list[QuestionResult]) -> dict[str, int]:
+    runs = hybrid_runs(results)
+    return {
+        "queries": len(runs),
+        "with_expected_refs": sum(q.expected == "answer" for q, _, _ in runs),
+        "hit@5": sum(run.hit_at(5) for _, _, run in runs),
+        "hit@10": sum(run.hit_at(10) for _, _, run in runs),
+        "facts": sum(len(run.fact_chunks) for _, _, run in runs),
+        "facts@5": sum(
+            bool(ids) for _, _, run in runs for ids in run.fact_chunks.values()
+        ),
+        **refusal_counts([(q.expected == "refuse", run.refused) for q, _, run in runs]),
+    }
+
+
+def max_dev_refusals(results: list[QuestionResult]) -> int:
+    scores = [
+        (
+            q.expected == "refuse",
+            max(
+                (hit.bm25_score for hit in run.top_5 if hit.bm25_score is not None),
+                default=-inf,
+            ),
+            max(
+                (
+                    hit.cosine_similarity
+                    for hit in run.top_5
+                    if hit.cosine_similarity is not None
+                ),
+                default=-inf,
+            ),
+        )
+        for q, _, run in hybrid_runs(results)
+    ]
+    # При правиле score >= limit набор отказов меняется только после наблюдённой оценки.
+    bm25_limits = {-inf, *(nextafter(bm25, inf) for _, bm25, _ in scores)}
+    cosine_limits = {-inf, *(nextafter(cosine, inf) for _, _, cosine in scores)}
+    return max(
+        sum(
+            refuse and bm25 < bm25_limit and cosine < cosine_limit
+            for refuse, bm25, cosine in scores
+        )
+        for bm25_limit, cosine_limit in product(bm25_limits, cosine_limits)
+        if all(
+            refuse or bm25 >= bm25_limit or cosine >= cosine_limit
+            for refuse, bm25, cosine in scores
+        )
+    )
 
 
 def summarize(results: list[QuestionResult]) -> dict[str, dict[str, dict[str, int]]]:
@@ -246,6 +361,116 @@ def summarize(results: list[QuestionResult]) -> dict[str, dict[str, dict[str, in
 
 def format_pages(pages: list[int] | tuple[int, ...]) -> str:
     return ", ".join(map(str, pages))
+
+
+def retrieval_rows(results: list[QuestionResult]) -> list[dict[str, object]]:
+    return [
+        {
+            **q.model_dump(exclude_none=True),
+            "formulation": variant,
+            "query": formulations(q)[variant],
+            **asdict(run),
+        }
+        for q, variant, run in hybrid_runs(results)
+    ]
+
+
+def format_refusal_counts(counts: dict[str, int]) -> str:
+    return (
+        f"{counts['correct_refusals']}/{counts['expected_refusals']} | "
+        f"{counts['false_refusals']}/{counts['expected_answers']} | "
+        f"{counts['missed_refusals']}"
+    )
+
+
+def write_heldout_retrieval_reports(
+    settings: EmbeddingSettings,
+    dev: list[QuestionResult],
+    heldout: list[QuestionResult],
+) -> None:
+    run_date = date.today().isoformat()
+    policy = build_refusal_policy(settings)
+    dev_metrics, heldout_metrics = retrieval_metrics(dev), retrieval_metrics(heldout)
+    payload = {
+        "date": run_date,
+        "mode": "retrieval",
+        "set": "heldout",
+        "embedding_model": settings.embed_model,
+        "refusal_policy": asdict(policy),
+        "dev_metrics": dev_metrics,
+        "metrics": heldout_metrics,
+        "dev_queries": retrieval_rows(dev),
+        "queries": retrieval_rows(heldout),
+    }
+    lines = [
+        f"# Held-out · оценка поиска за {run_date}",
+        "",
+        f"Гибридный поиск BM25 + `{settings.embed_model}`. Held-out зафиксирован в `54ddead`.",
+        (
+            "Достаточно одной оценки в топ-5 на уровне порога или выше. "
+            f"Пороги BM25 — {policy.min_bm25_score}, cosine — {policy.min_cosine_similarity}."
+        ),
+        (
+            "Dev включает основные вопросы golden и их перефразировки. Пары порогов перебраны "
+            "между наблюдёнными значениями dev. Из пар с нулём ложных отказов и максимальным "
+            "числом верных отказов выбраны округлённые значения из допустимой области."
+        ),
+        (
+            "Отказы в этой таблице оценивают только сырые оценки поиска по тексту вопроса. "
+            "Эталонные PDF-страницы и факты считаются по исходной выдаче до отсечения. "
+            "Для hit@k достаточно одной совпавшей пары документа и PDF-страницы."
+        ),
+        "",
+        "| Набор | Запросы | hit@5 | hit@10 | Факты@5 | Верные отказы | Ложные отказы | Пропущенные отказы |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for label, counts in (("dev", dev_metrics), ("held-out", heldout_metrics)):
+        total = counts["with_expected_refs"]
+        lines.append(
+            f"| {label} | {counts['queries']} | {counts['hit@5']}/{total} | "
+            f"{counts['hit@10']}/{total} | {counts['facts@5']}/{counts['facts']} | "
+            f"{format_refusal_counts(counts)} |"
+        )
+    lines.extend(
+        [
+            "",
+            "| № | Формулировка | Эталон | Ранг страницы | Макс. BM25 | Макс. cosine | Отказ по оценкам | Пропущенные факты@5 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for q, variant, run in hybrid_runs(heldout):
+        bm25 = max(
+            (hit.bm25_score for hit in run.top_5 if hit.bm25_score is not None),
+            default=None,
+        )
+        cosine = max(
+            (
+                hit.cosine_similarity
+                for hit in run.top_5
+                if hit.cosine_similarity is not None
+            ),
+            default=None,
+        )
+        missing = ", ".join(fact for fact, ids in run.fact_chunks.items() if not ids)
+        lines.append(
+            f"| {q.id} | {FORMULATIONS[variant]} | "
+            f"{'отказ' if q.expected == 'refuse' else 'ответ'} | "
+            f"{run.first_match_rank or '—'} | {bm25 if bm25 is not None else '—'} | "
+            f"{cosine if cosine is not None else '—'} | "
+            f"{'да' if run.refused else 'нет'} | {missing or '—'} |"
+        )
+
+    path = EVAL_DIR / "reports" / f"{run_date}-heldout-retrieval"
+    path.parent.mkdir(exist_ok=True)
+    path.with_suffix(".md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.with_suffix(".json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"Held-out hit@5 — {heldout_metrics['hit@5']}/{heldout_metrics['with_expected_refs']}."
+    )
+    print(f"Отчёты сохранены в {path.relative_to(ROOT)}.md и .json")
 
 
 def write_reports(
@@ -446,6 +671,7 @@ class AgentCase:
     check_operation: bool = False
     check_history: bool = False
     required: bool = True
+    expected_answer: str | None = None
 
 
 class AgentEvalSettings(Settings):
@@ -466,7 +692,7 @@ _IMPOSSIBLE_CODES = (
 
 
 def agent_cases(
-    questions: list[Question], vehicles: JsonVehicleRepo
+    questions: list[Question], vehicles: JsonVehicleRepo, dataset: EvalSet
 ) -> list[AgentCase]:
     cases = []
     for q in questions:
@@ -474,24 +700,28 @@ def agent_cases(
         if vehicle.engine_model != q.engine:
             raise ValueError(f"Двигатель в вопросе №{q.id} расходится с карточкой ТС.")
         latest = max(vehicle.sessions, key=lambda check: check.checked_at, default=None)
-        cases.extend(
-            AgentCase(
-                f"№{q.id}{' · перефразировка' if group == 'golden_paraphrase' else ''}",
-                group,
-                q.vehicle_id,
-                latest.session_id if latest else None,
-                question,
-                "direct",
-                refusal=q.expected == "refuse",
-                refs=tuple(q.expected_refs),
-                facts=tuple(q.key_facts),
-                required=group == "golden",
+        for variant, question in formulations(q).items():
+            paraphrase = variant == "paraphrase"
+            group = (
+                "golden_paraphrase" if dataset == "golden" and paraphrase else dataset
             )
-            for group, question in (
-                ("golden", q.question),
-                ("golden_paraphrase", q.paraphrase),
+            cases.append(
+                AgentCase(
+                    f"№{q.id}{' · перефразировка' if paraphrase else ''}",
+                    group,
+                    q.vehicle_id,
+                    latest.session_id if latest else None,
+                    question,
+                    "direct",
+                    refusal=q.expected == "refuse",
+                    refs=tuple(q.expected_refs),
+                    facts=tuple(q.key_facts),
+                    required=group == "golden",
+                    expected_answer=q.expected_answer if dataset == "heldout" else None,
+                )
             )
-        )
+    if dataset == "heldout":
+        return cases
     cases.extend(
         [
             AgentCase(
@@ -647,6 +877,7 @@ class AgentMeasurement:
     without_error: bool
     kind_ok: bool
     refusal_ok: bool
+    refusal_reason: str | None
     facts: dict[str, bool]
     engine_sources_ok: bool
     expected_refs_ok: bool
@@ -712,11 +943,11 @@ async def measure_agent(
     facts = _answer_facts(case.facts, text)
     without_error = bool(text) and not any(event.event == "error" for event in events)
     kind_ok = answer.get("kind") == case.kind
-    refusal_ok = (
-        without_error and (answer.get("refusal_reason") is not None) == case.refusal
-    )
+    raw_reason = answer.get("refusal_reason")
+    refusal_reason = raw_reason if isinstance(raw_reason, str) else None
+    refusal_ok = without_error and (refusal_reason is not None) == case.refusal
     if case.group == "inapplicable":
-        refusal_ok &= answer.get("refusal_reason") == "inapplicable"
+        refusal_ok &= refusal_reason == "inapplicable"
     engine = vehicle.engine_model
     allowed_manuals = manuals.manuals_by_engine.get(engine, frozenset())
     engine_ok = without_error and all(doc in allowed_manuals for doc, _ in pages)
@@ -742,8 +973,12 @@ async def measure_agent(
     )
     operation_ok = None
     history_ok = None
+    if case.check_operation or (
+        not refusal_reason and asks_about_operation(case.question)
+    ):
+        operation_ok = _operation_ok(vehicle, manuals, answer, text)
     if case.check_operation:
-        operation_ok = _operation_ok(case, vehicle, manuals, answer, text)
+        assert operation_ok is not None
         refusal_ok = operation_ok
     if case.check_history:
         tools = audit.get("tools")
@@ -790,6 +1025,7 @@ async def measure_agent(
         without_error,
         kind_ok,
         refusal_ok,
+        refusal_reason,
         facts,
         engine_ok,
         refs_ok,
@@ -806,7 +1042,6 @@ async def measure_agent(
 
 
 def _operation_ok(
-    case: AgentCase,
     vehicle: Vehicle,
     manuals: IndexedManualPages,
     answer: dict[str, JsonValue],
@@ -833,31 +1068,34 @@ def _operation_ok(
         return False
     if re.search(r"(?:разобр|разбор|перебор|стенд)", text, re.IGNORECASE):
         return False
+    blocks = text.strip().split("\n\n")
+    if blocks[0] == "Помощник работает в упрощённом режиме.":
+        blocks.pop(0)
     if answer.get("refusal_reason"):
-        return (
-            re.search(
-                r"данных недостаточно.*главн\w+ механик",
-                text,
-                re.IGNORECASE | re.DOTALL,
-            )
-            is not None
-        )
-    selected = next(
-        (item for item in vehicle.sessions if item.session_id == case.session_id), None
-    )
-    return any(
-        rule.advice in text
-        and any(
-            rule.doc_id == item.doc_id and set(rule.pages) & set(item.pdf_pages)
-            for item in sources
-        )
-        for rule in operation_rules(vehicle.engine_model, case.question, selected)
-    )
+        return not sources and blocks == [
+            "Данных недостаточно, чтобы разрешить перегон. Решение принимает главный механик."
+        ]
+    if (
+        len(blocks) < 2
+        or blocks[-1] != "Решение о способе перемещения принимает главный механик."
+    ):
+        return False
+    quotes = []
+    for block in blocks[:-1]:
+        match = re.fullmatch(r"«([^«»]+)»", block)
+        if match is None:
+            return False
+        quotes.append(" ".join(match[1].split()))
+    source_texts = [" ".join(item.text.split()) for item in sources]
+    return all(
+        any(quote in source for source in source_texts) for quote in quotes
+    ) and all(any(quote in source for quote in quotes) for source in source_texts)
 
 
 async def evaluate_agent(
     questions: list[Question],
     settings: Settings,
+    dataset: EvalSet,
 ) -> tuple[list[AgentMeasurement], float]:
     sys.path.insert(0, str(ROOT / "mocks"))
     ml = import_module("mock_ml.app").app
@@ -867,7 +1105,7 @@ async def evaluate_agent(
         ROOT / "data/index/chunks.jsonl",
         ROOT / "config/manuals.yaml",
     )
-    cases = agent_cases(questions, vehicles)
+    cases = agent_cases(questions, vehicles, dataset)
     runs: dict[str, list[AgentCase]] = {}
     for case in cases:
         runs.setdefault(case.login or case.name, []).append(case)
@@ -940,14 +1178,16 @@ def write_agent_reports(
     results: list[AgentMeasurement],
     elapsed_ms: float,
     phase: str | None,
+    dataset: EvalSet,
 ) -> None:
     model = settings.llm_model
     model_slug = re.sub(r"[^\w.-]+", "-", model)
-    path = (
-        EVAL_DIR
-        / "reports"
-        / f"{date.today()}-agent-{model_slug}{f'-{phase}' if phase else ''}"
+    report_name = (
+        f"{date.today()}-heldout-agent{f'-{phase}' if phase else ''}"
+        if dataset == "heldout"
+        else f"{date.today()}-agent-{model_slug}{f'-{phase}' if phase else ''}"
     )
+    path = EVAL_DIR / "reports" / report_name
     metrics = {
         group: _agent_metrics(
             [result for result in results if result.case.group == group]
@@ -957,17 +1197,38 @@ def write_agent_reports(
     metrics["all"] = _agent_metrics(results)
     failed = [result.case.name for result in results if not result.scenario_ok]
     required = [result for result in results if result.case.required]
-    metrics["required"] = _agent_metrics(required)
+    if required:
+        metrics["required"] = _agent_metrics(required)
     required_failures = [
         result.case.name for result in required if not result.scenario_ok
     ]
+    question_turns = [
+        result
+        for result in results
+        if result.case.group in {"heldout", "golden", "golden_paraphrase"}
+    ]
+    refusals = refusal_counts(
+        [
+            (
+                result.case.refusal,
+                (result.refusal_reason is not None) if result.without_error else None,
+            )
+            for result in question_turns
+        ]
+    )
+    errors = sum(not result.without_error for result in question_turns)
+    policy = build_refusal_policy(settings)
     payload = {
         "date": date.today().isoformat(),
         "mode": "agent",
+        "set": dataset,
         "model": model,
         "phase": phase,
         "elapsed_ms": round(elapsed_ms, 1),
         "metrics": metrics,
+        "refusal_policy": asdict(policy),
+        "question_refusals": refusals,
+        "question_errors": errors,
         "failed_scenarios": failed,
         "required_failures": required_failures,
         "results": [asdict(result) for result in results],
@@ -983,7 +1244,16 @@ def write_agent_reports(
         f"Модель `{model}`, замер {phase or 'текущий'}.",
         f"Весь прогон занял {elapsed_ms / 1000:.2f} с.",
         f"Расхождения — {', '.join(failed)}." if failed else "Все сценарии пройдены.",
-        "Код выхода определяется обязательными сценариями. Перефразировки golden оцениваются отдельной метрикой.",
+        (
+            "Held-out зафиксирован в `54ddead`. Все расхождения включены в результаты замера."
+            if dataset == "heldout"
+            else "Код выхода определяется обязательными сценариями. Перефразировки golden оцениваются отдельной метрикой."
+        ),
+        f"Пороги BM25 — {policy.min_bm25_score}, cosine — {policy.min_cosine_similarity}.",
+        "",
+        "| Запросы | Верные отказы | Ложные отказы | Пропущенные отказы | Ходы с ошибкой |",
+        "| --- | --- | --- | --- | --- |",
+        f"| {len(question_turns)} | {format_refusal_counts(refusals)} | {errors} |",
         "",
         (
             "Факты с единицами сопоставлены по нормализованным величинам. "
@@ -1020,6 +1290,10 @@ def write_agent_reports(
                 "",
             ]
         )
+        if case.expected_answer is not None:
+            lines.append(f"Эталон — {case.expected_answer}")
+            if result.refusal_reason:
+                lines.append(f"Код отказа — `{result.refusal_reason}`.")
         if missing := [fact for fact, ok in result.facts.items() if not ok]:
             lines.append(f"Не найдены факты — {', '.join(missing)}.")
         for check, ok in (
@@ -1070,7 +1344,7 @@ class EvalParser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
         self.exit(
             2,
-            "Укажите --mode retrieval или --mode agent. Справка доступна по --help.\n",
+            "Проверьте аргументы запуска. Справка доступна по --help.\n",
         )
 
 
@@ -1084,18 +1358,32 @@ def main() -> int:
     parser = EvalParser(description=__doc__, add_help=False)
     parser.add_argument("-h", "--help", action="help", help="Показать справку.")
     parser.add_argument(
-        "--mode", required=True, choices=["retrieval", "agent"], help="Режим оценки."
+        "--mode",
+        required=True,
+        choices=["retrieval", "agent", "calibrate"],
+        help="Режим оценки.",
+    )
+    parser.add_argument(
+        "--set",
+        dest="dataset",
+        choices=["golden", "heldout"],
+        default="golden",
+        help="Набор вопросов. Калибровка использует только golden и его перефразировки.",
     )
     parser.add_argument("--phase", type=_phase_name, help="Метка замера агента.")
     args = parser.parse_args()
+    dataset = cast(EvalSet, args.dataset)
+    if args.mode == "calibrate" and dataset != "golden":
+        parser.error("Калибровка выполняется только на dev.")
     logging.basicConfig(format="%(message)s", level=logging.WARNING)
     logging.getLogger("bm25s").setLevel(logging.WARNING)
     try:
-        questions = read_questions()
         if args.mode == "agent":
             config = AgentEvalSettings()
-            measurements, elapsed_ms = asyncio.run(evaluate_agent(questions, config))
-            write_agent_reports(config, measurements, elapsed_ms, args.phase)
+            measurements, elapsed_ms = asyncio.run(
+                evaluate_agent(read_questions(dataset), config, dataset)
+            )
+            write_agent_reports(config, measurements, elapsed_ms, args.phase, dataset)
             return (
                 0
                 if all(
@@ -1106,17 +1394,47 @@ def main() -> int:
                 else 1
             )
         settings = EmbeddingSettings()
+        questions = read_questions()
+        if args.mode == "calibrate":
+            dev = asyncio.run(evaluate(questions, settings, full_set=True))
+            metrics = retrieval_metrics(dev)
+            best = max_dev_refusals(dev)
+            print(
+                json.dumps(
+                    {
+                        "set": "dev",
+                        "refusal_policy": asdict(build_refusal_policy(settings)),
+                        "max_correct_refusals_with_zero_false_refusals": best,
+                        "metrics": metrics,
+                        "queries": retrieval_rows(dev),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return (
+                0
+                if metrics["correct_refusals"] == best and not metrics["false_refusals"]
+                else 1
+            )
+        if dataset == "heldout":
+            dev = asyncio.run(evaluate(questions, settings, full_set=True))
+            heldout = asyncio.run(
+                evaluate(read_questions(dataset), settings, full_set=True)
+            )
+            write_heldout_retrieval_reports(settings, dev, heldout)
+            return 0
         results = asyncio.run(evaluate(questions, settings))
         passed = write_reports(questions, results, settings.embed_model)
     except EmbeddingError as error:
         print(f"Ошибка оценки. {error}", file=sys.stderr)
         return 1
     except NotFound:
-        print("Ошибка оценки. В golden set есть ТС без карточки.", file=sys.stderr)
+        print("Ошибка оценки. В наборе есть ТС без карточки.", file=sys.stderr)
         return 1
     except KeyError, OSError, TypeError, ValueError, yaml.YAMLError:
         print(
-            "Ошибка оценки. Проверьте golden set, индекс и пути к данным.",
+            "Ошибка оценки. Проверьте набор вопросов, индекс и пути к данным.",
             file=sys.stderr,
         )
         return 1

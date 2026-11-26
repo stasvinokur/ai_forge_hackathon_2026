@@ -6,9 +6,9 @@ import { TrendChart } from '../presentation/components/TrendChart'
 import { App } from './App'
 import { fleetFixture, priorityVehicle } from './fleetFixtures'
 
-function openPage(path = '/fleet') {
+function openPage(path = '/fleet', options?: Parameters<typeof fleetFixture>[0]) {
   window.history.replaceState(null, '', path)
-  const fixture = fleetFixture()
+  const fixture = fleetFixture(options)
   const fetcher = vi.fn(async (url: RequestInfo | URL) => fixture.response(String(url)))
   render(<App api={createMechanicApi(fetcher)} />)
   return { fixture, fetcher }
@@ -22,13 +22,13 @@ test('сводка показывает счётчики исходного па
   await screen.findByRole('button', { name: 'Карантин 11' })
   expect(screen.getByRole('button', { name: 'Норма 25' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Требует внимания 14' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'В ремонте 0' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Есть заявка 0' })).toBeTruthy()
   const list = within(screen.getByRole('list', { name: 'Приоритетный список' }))
   const links = list.getAllByRole('link')
   expect(links).toHaveLength(50)
   expect(links.slice(0, 2).map((link) => link.textContent)).toEqual(['O263CH47', 'A100AA98'])
   expect(list.getAllByRole('listitem')[0].textContent).toContain(priorityVehicle.reason)
-  expect(list.getAllByRole('listitem')[0].textContent).toContain('Повторы кодов · F02')
+  expect(await list.findByText('Повторы кодов · F02 — 3 проверки')).toBeTruthy()
 
   fireEvent.change(screen.getByLabelText('Двигатель'), { target: { value: 'ЯМЗ-536' } })
 
@@ -39,15 +39,15 @@ test('сводка показывает счётчики исходного па
   )).toBe(true)
 })
 
-test('созданная заявка переводит машину в ремонт и показывает номер TKT в сводке и карточке', async () => {
+test('состояние «Есть заявка» показывает номер в сводке и карточке', async () => {
   const { fixture, fetcher } = openPage()
-  await screen.findByRole('button', { name: 'В ремонте 0' })
+  await screen.findByRole('button', { name: 'Есть заявка 0' })
   fireEvent.click(screen.getByRole('link', { name: 'Журнал агента' }))
   await screen.findByRole('heading', { name: 'Журнал агента' })
   fixture.createTicket()
   fireEvent.click(screen.getByRole('link', { name: 'Сводка парка' }))
 
-  fireEvent.click(await screen.findByRole('button', { name: 'В ремонте 1' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Есть заявка 1' }))
   expect(screen.getByRole('button', { name: 'Карантин 10' })).toBeTruthy()
   expect(await screen.findByText('Заявки · TKT-0042')).toBeTruthy()
   expect(fetcher).toHaveBeenCalledWith('/api/tickets?vehicle_id=O263CH47', expect.anything())
@@ -65,6 +65,8 @@ test('С4: фильтрует карантин, открывает истори�
   fireEvent.click(links[0])
 
   const history = await screen.findByRole('table', { name: 'История проверок' })
+  expect(within(history).getByRole('columnheader', { name: 'Показатель' })).toBeTruthy()
+  expect(history.textContent).not.toMatch(/\b(?:score|anomaly_score|signal_quality|check_failed)\b/i)
   expect(within(history).getByText('S-005')).toBeTruthy()
   expect(within(history).getByText('Сбой записи')).toBeTruthy()
   expect(screen.getByRole('figure', { name: 'Динамика показателя отклонения' })).toBeTruthy()
@@ -93,18 +95,44 @@ test('TrendChart рисует порог, серую зону и разрыва�
   expect(container.querySelectorAll('.recharts-line-dot')).toHaveLength(4)
 })
 
-test('журнал показывает токены, стоимость и задержку и фильтрует ходы по машине', async () => {
-  const { fetcher } = openPage('/fleet/audit')
+test('журнал показывает русские подписи, включая инструменты, единицы и запасную подпись', async () => {
+  openPage('/fleet/audit', { auditHistory: [{ tools: ['search_parts', 'new_tool'], question: 'Где купить детали?' }] })
 
-  expect(await screen.findByText('0,00001234 USD')).toBeTruthy()
-  expect(screen.getByText('0 USD')).toBeTruthy()
-  expect(screen.getAllByText('Вход 120 · выход 35')).toHaveLength(2)
-  expect(screen.getAllByText('425 мс')).toHaveLength(2)
-  expect(screen.getAllByText('236-3902150-Б РЭ, стр. 248')).toHaveLength(2)
+  expect(await screen.findAllByText('0,00001234')).toHaveLength(2)
+  expect(screen.getAllByText('Стоимость, долл. США')).toHaveLength(3)
+  const turns = screen.getByRole('list', { name: 'Ходы агента' })
+  expect(within(turns).getByText('0')).toBeTruthy()
+  expect(screen.getAllByText('Вход 120 · выход 35')).toHaveLength(3)
+  expect(screen.getAllByText('425 мс')).toHaveLength(3)
+  expect(screen.getAllByText('236-3902150-Б РЭ, стр. 248')).toHaveLength(3)
+  expect(screen.getByText('Поиск запчастей, Неизвестный инструмент')).toBeTruthy()
+  expect(turns.textContent).not.toMatch(/\b(?:USD|search_parts|new_tool|agent_turn)\b/)
   expect(screen.queryByText('Запись о входе')).toBeNull()
+})
 
-  fireEvent.change(screen.getByLabelText('Машина'), { target: { value: priorityVehicle.vehicle_id } })
-  expect(screen.getByText('Почему упало давление масла?')).toBeTruthy()
+test('журнал загружает старые ходы по машине с фильтрами до пагинации', async () => {
+  const plate = priorityVehicle.vehicle_id
+  const auditHistory = [
+    ...Array.from({ length: 110 }, (_, index) => ({ vehicle_id: 'A100AA98', question: `Другая машина, вопрос ${index + 1}` })),
+    ...Array.from({ length: 20 }, (_, index) => ({ question: `Выбранная машина, вопрос ${index + 1}` })),
+  ]
+  const { fetcher } = openPage(`/fleet/audit?vehicle=${plate}`, { auditHistory })
+
+  const list = within(await screen.findByRole('list', { name: 'Ходы агента' }))
+  expect(list.getAllByRole('listitem')).toHaveLength(20)
+  expect(list.getByText('Выбранная машина, вопрос 1')).toBeTruthy()
+  expect(list.queryByText('Почему упало давление масла?')).toBeNull()
+  expect(fetcher).toHaveBeenCalledWith(`/api/audit?offset=0&limit=20&vehicle_id=${plate}&event=agent_turn`, expect.anything())
+
+  fireEvent.click(screen.getByRole('button', { name: 'Показать ещё' }))
+  expect(await list.findByText('Почему упало давление масла?')).toBeTruthy()
+  expect(list.getAllByRole('listitem')).toHaveLength(21)
+  expect(screen.queryByRole('button', { name: 'Показать ещё' })).toBeNull()
+  expect(fetcher).toHaveBeenCalledWith(`/api/audit?offset=20&limit=20&vehicle_id=${plate}&event=agent_turn`, expect.anything())
+
+  fireEvent.change(screen.getByLabelText('Машина'), { target: { value: 'A100AA98' } })
+  expect(await screen.findByText('Другая машина, вопрос 1')).toBeTruthy()
   expect(screen.queryByText('Как проверить охлаждение?')).toBeNull()
-  expect(fetcher).toHaveBeenCalledWith('/api/audit?limit=100', expect.anything())
+  expect(screen.queryByText('Почему упало давление масла?')).toBeNull()
+  expect(fetcher).toHaveBeenCalledWith('/api/audit?offset=0&limit=20&vehicle_id=A100AA98&event=agent_turn', expect.anything())
 })

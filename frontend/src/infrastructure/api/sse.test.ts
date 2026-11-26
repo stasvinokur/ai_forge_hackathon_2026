@@ -52,6 +52,17 @@ test('выдаёт события из одного чанка по порядк
   expect(await collect(parseAgentEvents(stream))).toEqual([started, errorEvent, doneEvent])
 })
 
+test('передаёт предложения запчастей отдельным событием', async () => {
+  const offers: AgentEvent = {
+    event: 'parts_offers',
+    data: {
+      designation: '236-1003014-И3',
+      offers: [{ title: 'Головка цилиндров', url: 'https://shop.example/part', domain: 'shop.example', snippet: 'В сборе' }],
+    },
+  }
+  expect(await collect(parseAgentEvents(streamFrom(frame(offers) + frame(doneEvent))))).toEqual([offers, doneEvent])
+})
+
 test('разбирает поток, использующий только CR, и отбрасывает незавершённое событие', async () => {
   const complete = frame(errorEvent).replaceAll('\n', '\r')
   expect(await collect(parseAgentEvents(streamFrom(complete)))).toEqual([errorEvent])

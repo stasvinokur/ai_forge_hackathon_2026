@@ -163,8 +163,56 @@ async function ask(question: string) {
   fireEvent.click(send)
 }
 
+const partsOffers: Extract<AgentEvent, { event: 'parts_offers' }> = {
+  event: 'parts_offers',
+  data: {
+    designation: '236-1003014-И3',
+    offers: [
+      { title: 'Головка <b>цилиндров</b>', url: 'https://shop.example/part', domain: 'shop.example', snippet: '<img src=x onerror=alert(1)> В сборе' },
+      { title: 'Некорректное предложение', url: 'javascript:void(0)', domain: 'invalid.example', snippet: '' },
+    ],
+  },
+}
+
+test.each(['поток', 'история'])('показывает безопасные ссылки на запчасти и пометку в ответе (%s)', async (source) => {
+  if (source === 'поток') {
+    openPage({ chat: chatEvents(partsOffers, { event: 'answer', data: directAnswer }) })
+    await ask('Где купить 236-1003014-И3?')
+  } else {
+    openPage({
+      getChatMessages: vi.fn().mockResolvedValue([{
+        role: 'agent',
+        text: directAnswer.sections.answer,
+        answer: { ...directAnswer, parts_offers: [partsOffers.data] },
+        created_at: '2026-11-26T00:00:00Z',
+      }]),
+    })
+  }
+  const article = within(await screen.findByRole('article', { name: 'Агент' }))
+  expect(await article.findByRole('heading', { name: 'Где найти: 236-1003014-И3' })).toBeTruthy()
+  const link = article.getByRole('link', { name: 'Головка <b>цилиндров</b>' })
+  expect(link.getAttribute('href')).toBe('https://shop.example/part')
+  expect(link.getAttribute('target')).toBe('_blank')
+  expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+  expect(article.getByText('shop.example')).toBeTruthy()
+  expect(article.getByText('<img src=x onerror=alert(1)> В сборе')).toBeTruthy()
+  expect(article.queryByRole('img')).toBeNull()
+  expect(article.queryByRole('link', { name: 'Некорректное предложение' })).toBeNull()
+  expect(article.getByText('Найдено в интернете, не проверено. Цены и наличие уточняйте у продавца')).toBeTruthy()
+})
+
+test('сообщает о недоступности поиска в ответе и сохраняет текст ответа', async () => {
+  const message = 'Поиск запчастей сейчас недоступен'
+  openPage({ chat: chatEvents({ event: 'answer', data: { ...directAnswer, parts_search_notice: message } }) })
+  await ask('Где купить 236-1003014-И3?')
+
+  expect(await screen.findByText(message)).toBeTruthy()
+  expect(screen.getByText(directAnswer.sections.answer ?? '')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 class FakeSpeechRecognition {
-  static instance: FakeSpeechRecognition
+  static instance: FakeSpeechRecognition | undefined
   lang = ''
   continuous = true
   interimResults = false
@@ -193,13 +241,54 @@ async function startVoiceInput() {
   const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Голосовой ввод' })
   await waitFor(() => expect(button.disabled).toBe(false))
   fireEvent.click(button)
-  return FakeSpeechRecognition.instance
+  const proceed = screen.queryByRole('button', { name: 'Начать запись' })
+  if (proceed) fireEvent.click(proceed)
+  const recognition = FakeSpeechRecognition.instance
+  if (!recognition) throw new Error('Запись не началась.')
+  return recognition
 }
 
 afterEach(() => {
   cleanup()
+  sessionStorage.clear()
+  FakeSpeechRecognition.instance = undefined
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+test('первое нажатие объясняет распознавание браузером и автоотправку до включения микрофона', async () => {
+  enableSpeech()
+  const api = openPage()
+  const voice = await screen.findByRole<HTMLButtonElement>('button', { name: 'Голосовой ввод' })
+  await waitFor(() => expect(voice.disabled).toBe(false))
+  fireEvent.click(voice)
+
+  const start = screen.getByRole('button', { name: 'Начать запись' })
+  expect(start).toBe(document.activeElement)
+  expect(screen.getByText(/Речь распознаёт браузер\. Через 1,5 с после записи вопрос отправится автоматически/)).toBeTruthy()
+  expect(FakeSpeechRecognition.instance).toBeUndefined()
+  fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+  expect(FakeSpeechRecognition.instance).toBeUndefined()
+  expect(api.chat).not.toHaveBeenCalled()
+
+  const first = await startVoiceInput()
+  expect(first.start).toHaveBeenCalledOnce()
+  act(() => first.onerror?.({ error: 'not-allowed' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Голосовой ввод' }))
+  expect(screen.queryByRole('button', { name: 'Начать запись' })).toBeNull()
+  expect(FakeSpeechRecognition.instance).not.toBe(first)
+})
+
+test.each([
+  ['ошибка модели', chatEvents({ event: 'error', data: { message: 'Ollama вернул HTTP 503.' } }), 'Агент временно недоступен. Попробуйте позже.'],
+  ['обрыв сети', vi.fn(async function* (): AsyncGenerator<AgentEvent> { yield* []; throw new TypeError('Failed to fetch') }),
+    'Не удалось связаться с сервером. Попробуйте ещё раз.'],
+  ['ошибка формата', chatEvents({ event: 'error', data: { message: 'Некорректный session_id' } }),
+    'Не удалось получить ответ. Попробуйте ещё раз.'],
+] as const)('чат показывает короткую русскую ошибку (%s)', async (_case, chat, message) => {
+  openPage({ chat })
+  await ask('Что показала проверка?')
+  expect((await screen.findByRole('alert')).textContent).toBe(message)
 })
 
 test.each([
@@ -308,11 +397,11 @@ test('объясняет отказ в доступе к микрофону и �
   expect(api.chat).not.toHaveBeenCalled()
 })
 
-test('объясняет ограничение HTTPS в небезопасном контексте', async () => {
+test('объясняет недоступность микрофона при незащищённом подключении', async () => {
   enableSpeech()
   vi.stubGlobal('isSecureContext', false)
   openPage()
-  expect(await screen.findByText('Микрофон доступен только по HTTPS или на localhost.')).toBeTruthy()
+  expect(await screen.findByText('Микрофон недоступен при незащищённом подключении. Введите вопрос вручную.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Голосовой ввод' })).toBeNull()
 })
 
@@ -441,10 +530,18 @@ test.each([
   }
 })
 
-test('показывает жёлтое предупреждение, причину недоступности заявки и строковые шаги', async () => {
+test('K354KC98/S-0087: неприменимый код имеет собственный заголовок при уверенности 94 %', async () => {
+  const plate = 'K354KC98'
+  const session = 'S-0087'
+  const check = { ...latest, session_id: session, anomaly_type: 'F12', anomaly_title: 'Неисправность зажигания', confidence: 0.94 }
   openPage({
+    getVehicle: vi.fn().mockResolvedValue({ ...vehicle, vehicle_id: plate, last_session_id: session, engine_model: 'ЯМЗ-536', sessions: [check] }),
     chat: chatEvents(
-      { event: 'verdict', data: { ...verdict, color: 'yellow_preliminary', reasons: ['Код требует проверки.'] } },
+      { event: 'verdict', data: {
+        ...verdict, ...check, vehicle_id: plate, color: 'yellow_preliminary',
+        reasons: ['Код требует проверки.', 'У дизеля нет системы искрового зажигания.',
+          'Проверьте карточку машины и комплектацию. Осмотрите узел по симптомам.'],
+      } },
       { event: 'injection_warning', data: { message: 'Посторонняя команда проигнорирована.' } },
       { event: 'answer', data: {
         kind: 'diagnostic',
@@ -453,13 +550,16 @@ test('показывает жёлтое предупреждение, причи
         refusal_reason: null,
       } },
     ),
-  })
+  }, `/mechanic/${plate}?session_id=${session}`)
   await diagnose()
 
   const banner = await screen.findByRole('alert')
-  expect(banner.textContent).toContain('В ответе ML обнаружен посторонний текст-команда')
+  expect(banner.textContent).toContain('В результатах диагностики обнаружена посторонняя команда')
   expect(banner.classList.contains('border-amber-600')).toBe(true)
-  expect(screen.getByText('Код не соответствует конструкции двигателя')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Требует проверки: код не подходит к двигателю' })).toBeTruthy()
+  expect(screen.getByText('Проверьте карточку машины и осмотрите узел по симптомам')).toBeTruthy()
+  expect(screen.getByText(/Уверенность: 94\s*%/)).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Предварительно: модель не уверена' })).toBeNull()
   expect(await screen.findByText(/недоступна до решения главного механика/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: inspectionLabel })).toBeNull()
   expect(screen.queryByRole('button', { name: ticketLabel })).toBeNull()
@@ -688,7 +788,7 @@ test('404 страницы PDF оставляет диалог открытым 
   await diagnose()
   fireEvent.click(await screen.findByRole('button', { name: citationLabel }))
   const dialog = await screen.findByRole('dialog', { name: citationLabel })
-  expect((await within(dialog).findByRole('alert')).textContent).toBe('PDF не загружен.')
+  expect((await within(dialog).findByRole('alert')).textContent).toBe('Руководство не загружено.')
 })
 
 test('показывает отказ по руководству с моделью двигателя', async () => {
@@ -764,7 +864,7 @@ test.each(['unknown', 'created'] as const)('восстанавливает ос�
     expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Проверка' }).value).toBe(sessionId)
     expect(screen.getByRole('heading', { name: 'Предварительно: модель не уверена' })).toBeTruthy()
     expect(screen.getByText('Дефект подтверждён осмотром.')).toBeTruthy()
-    expect(screen.getByText(/В ответе ML обнаружен посторонний текст-команда/)).toBeTruthy()
+    expect(screen.getByText(/В результатах диагностики обнаружена посторонняя команда/)).toBeTruthy()
     expect(within(card).getByText(state === 'created'
       ? 'Заявка TKT-0001 создана'
       : 'Результат отправки неизвестен, проверьте в ТОиР')).toBeTruthy()
@@ -938,20 +1038,22 @@ test('после failed показывает ошибку и требует по
 
 test('502 при перепроверке оставляет черновик для отдельного подтверждения', async () => {
   const fetcher = vi.fn(async () => Response.json({ detail: 'Сервис диагностики недоступен.' }, { status: 502 }))
-  const { card } = await reviewTicket({ confirmTicketDraft: createMechanicApi(fetcher).confirmTicketDraft })
+  const { api, card } = await reviewTicket({ confirmTicketDraft: createMechanicApi(fetcher).confirmTicketDraft })
   fireEvent.click(within(card).getByRole('button', { name: confirmLabel }))
   expect((await within(card).findByRole('alert')).textContent).toContain('Заявка не отправлена')
   expect(within(card).queryByText(/Результат отправки неизвестен/)).toBeNull()
   expect(within(card).getByRole<HTMLButtonElement>('button', { name: confirmLabel }).disabled).toBe(false)
   expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(api.getSessionState).toHaveBeenLastCalledWith({ vehicle_id: vehicle.vehicle_id, session_id: latest.session_id })
+  expect(vi.mocked(api.getSessionState).mock.invocationCallOrder.at(-1)).toBeGreaterThan(fetcher.mock.invocationCallOrder[0])
 })
 
-test('при потере ответа читает снимок и показывает созданную заявку без повторного POST', async () => {
+test.each([new TypeError(), new ApiError(502, 'Bad Gateway')])('при потере ответа (%s) читает снимок и показывает созданную заявку без повторного POST', async (error) => {
   const snapshot: SessionState = { ...emptyState, verdict, ticket_allowed: true, draft }
   const getSessionState = vi.fn(async () => snapshot)
   const confirmTicketDraft = vi.fn(async () => {
     snapshot.draft = { ...draft, state: 'created', ticket_id: 'TKT-0001' }
-    throw new TypeError()
+    throw error
   })
   openPage({ getSessionState, confirmTicketDraft })
   const card = await screen.findByRole('region', { name: 'Карточка заявки' })
@@ -962,6 +1064,44 @@ test('при потере ответа читает снимок и показы
   expect(confirmTicketDraft).toHaveBeenCalledTimes(1)
   expect(within(card).queryByRole('button', { name: confirmLabel })).toBeNull()
 })
+
+test.each(['sending', 'unknown', 'failed', 'updated', 'missing', 'offline'] as const)(
+  'при 502 ждёт снимок и показывает результат проверки (%s)', async (outcome) => {
+    const initial: SessionState = { ...emptyState, verdict, ticket_allowed: true, draft }
+    let finish!: (value: SessionState) => void
+    let loseConnection!: (error: Error) => void
+    const reconciliation = new Promise<SessionState>((resolve, reject) => { finish = resolve; loseConnection = reject })
+    const confirmTicketDraft = vi.fn().mockRejectedValue(new ApiError(502, 'Bad Gateway'))
+    const getSessionState = vi.fn().mockResolvedValueOnce(initial).mockReturnValueOnce(reconciliation)
+    openPage({ getSessionState, confirmTicketDraft })
+    const card = within(await screen.findByRole('region', { name: 'Карточка заявки' }))
+    fireEvent.click(card.getByRole('button', { name: confirmLabel }))
+
+    expect(await card.findByText('Уточняю статус заявки…')).toBeTruthy()
+    expect(card.queryByRole('alert')).toBeNull()
+    expect(card.getByRole<HTMLButtonElement>('button', { name: confirmLabel }).disabled).toBe(true)
+    if (outcome === 'offline') {
+      loseConnection(new TypeError())
+    } else {
+      const stored = outcome === 'updated' ? { ...draft, revision: 2 }
+        : outcome === 'missing' ? null : { ...draft, state: outcome, message: 'Сервис вернул ошибку HTTP 400.' }
+      finish({ ...initial, draft: stored })
+    }
+
+    if (outcome === 'sending') {
+      expect(await card.findByText('Отправляю заявку в ТОиР…')).toBeTruthy()
+      expect(card.queryByRole('alert')).toBeNull()
+    } else if (outcome === 'failed') {
+      expect(await card.findByText('Не удалось отправить заявку.')).toBeTruthy()
+      expect(card.getByRole('button', { name: 'Подготовить к повторной отправке' })).toBeTruthy()
+    } else {
+      expect(await card.findByText('Результат отправки неизвестен, проверьте в ТОиР')).toBeTruthy()
+    }
+    expect(card.queryByText(/Заявка не отправлена/)).toBeNull()
+    expect(card.queryByRole('button', { name: confirmLabel })).toBeNull()
+    expect(confirmTicketDraft).toHaveBeenCalledOnce()
+  },
+)
 
 test.each([
   ['ответ unknown', () => Promise.resolve({ ...created, state: 'unknown', ticket_id: null } satisfies TicketConfirmation)],
