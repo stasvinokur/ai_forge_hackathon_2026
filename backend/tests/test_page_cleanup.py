@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import pymupdf
 import pytest
 
 from mechanic.infrastructure.rag.page_cleanup import (
@@ -6,6 +9,7 @@ from mechanic.infrastructure.rag.page_cleanup import (
     clean_pages,
     normalize_spaces,
 )
+from mechanic.infrastructure.rag.pdf_pages import extract_pdf_pages
 
 
 @pytest.fixture
@@ -122,3 +126,25 @@ def test_centered_zmz_footer_can_differ_from_pdf_number() -> None:
 
     assert record["printed_page"] == "154"
     assert record["text_clean"] == ""
+
+
+def test_pdf_extraction_uses_reading_order_and_removes_the_footer(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "manual.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((40, 100), "Tow only")
+        page.insert_text((40, 130), "the drive shaft.")
+        page.insert_text((40, 115), "after disconnecting")
+        page.insert_text((40, 805), "1")
+        pdf.save(path)
+
+    [record] = extract_pdf_pages(path, doc_id="manual", expected_pages=1)
+
+    assert (
+        " ".join(record["text_raw"].split())
+        == "Tow only after disconnecting the drive shaft. 1"
+    )
+    assert record["text_clean"] == "Tow only\nafter disconnecting\nthe drive shaft."
+    assert record["printed_page"] == "1"

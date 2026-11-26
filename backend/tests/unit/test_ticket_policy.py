@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from mechanic.domain.models import (
@@ -19,6 +21,7 @@ from mechanic.domain.rules.ticket_policy import (
     validate_ticket_request,
 )
 from mechanic.domain.rules.triage import TriageThresholds
+from mechanic.infrastructure.manual_pages import IndexedManualPages
 
 _URGENCY = {
     code: UrgencyRule(
@@ -35,8 +38,22 @@ _EVIDENCE = Evidence(
     doc_id="yamz-236m2-re",
     designation="236-3902150-Б РЭ",
     pdf_pages=(19,),
+    engines=("ЯМЗ-236М2",),
     text="Проверьте давление масла. Обозначение датчика 236-3810010-А. Момент затяжки 12 Н·м.",
 )
+
+
+@pytest.fixture(scope="module")
+def yamz536_cooling() -> Evidence:
+    root = Path(__file__).resolve().parents[3]
+    pages = IndexedManualPages(
+        root / "data/index/chunks.jsonl", root / "config/manuals.yaml"
+    )
+    return next(
+        chunk
+        for chunk in pages.read_page("yamz536_re", 116, "ЯМЗ-536")
+        if "элементу ЖМТ и омывает" in chunk.text
+    )
 
 
 @pytest.fixture
@@ -155,8 +172,10 @@ def test_preliminary_ticket_requires_confirmed_inspection(
     matrix: ApplicabilityMatrix,
     thresholds: TriageThresholds,
     vehicle_id: str,
+    yamz536_cooling: Evidence,
 ) -> None:
     vehicle = vehicles[vehicle_id]
+    evidence = yamz536_cooling if vehicle_id == "O727CA198" else _EVIDENCE
     session = vehicle.sessions[-1]
     if vehicle_id == "T792HO98":
         session = session.model_copy(update={"confidence": 0.59})
@@ -172,7 +191,7 @@ def test_preliminary_ticket_requires_confirmed_inspection(
                     matrix=matrix,
                     thresholds=thresholds,
                     urgency_rules=_URGENCY,
-                    cited_evidence=(_EVIDENCE,),
+                    cited_evidence=(evidence,),
                     conclusion="Отклонение подтверждено при осмотре.",
                     operations=("Выполнить дефектовку.",),
                 )
@@ -183,13 +202,55 @@ def test_preliminary_ticket_requires_confirmed_inspection(
                 matrix=matrix,
                 thresholds=thresholds,
                 urgency_rules=_URGENCY,
-                cited_evidence=(_EVIDENCE,),
+                cited_evidence=(evidence,),
                 conclusion="Отклонение подтверждено при осмотре.",
                 operations=("Выполнить дефектовку.",),
                 inspection_confirmed=True,
             )
             assert request.anomaly_type == session.anomaly_type
             assert not request.spare_parts
+
+
+def test_ticket_rejects_source_of_other_engine_even_after_inspection(
+    vehicles: dict[str, Vehicle],
+    matrix: ApplicabilityMatrix,
+    thresholds: TriageThresholds,
+    yamz536_cooling: Evidence,
+) -> None:
+    vehicle = vehicles["O727CA198"]
+    diagnosis = vehicle.sessions[-1]
+    policy = {
+        "matrix": matrix,
+        "thresholds": thresholds,
+        "urgency_rules": _URGENCY,
+        "inspection_confirmed": True,
+    }
+    with pytest.raises(TicketPolicyError, match="двигателя этой машины"):
+        build_ticket_request(
+            vehicle,
+            diagnosis,
+            **policy,
+            cited_evidence=(_EVIDENCE,),
+            conclusion="Дефект подтверждён при осмотре.",
+            operations=("Осмотреть систему охлаждения.",),
+        )
+    request = build_ticket_request(
+        vehicle,
+        diagnosis,
+        **policy,
+        cited_evidence=(yamz536_cooling,),
+        conclusion="Дефект подтверждён при осмотре.",
+        operations=("Осмотреть систему охлаждения.",),
+    )
+    assert request.references == yamz536_cooling.references
+    with pytest.raises(TicketPolicyError, match="двигателя этой машины"):
+        validate_ticket_request(
+            request.model_copy(update={"references": _EVIDENCE.references}),
+            vehicle,
+            diagnosis,
+            **policy,
+            cited_evidence=(_EVIDENCE,),
+        )
 
 
 @pytest.mark.parametrize(
