@@ -30,7 +30,9 @@ const diagnosticSections = [
 
 export function presentAnswer(answer: AgentAnswer, engine: string) {
   const { sections } = answer
-  const refusal = answer.refusal_reason ? refusalMessage(answer.refusal_reason, engine, sections.answer) : undefined
+  const refusal = answer.refusal_reason
+    ? sections.answer?.trim() || fallbackRefusalMessage(answer.refusal_reason, engine)
+    : undefined
   const details = !refusal && answer.kind === 'diagnostic'
     ? diagnosticSections.flatMap(({ key, title, checklist }) => {
         const section = sections[key]
@@ -51,7 +53,7 @@ export function presentAnswer(answer: AgentAnswer, engine: string) {
   }
 }
 
-function refusalMessage(reason: string, engine: string, detail?: string): string {
+function fallbackRefusalMessage(reason: string, engine: string): string {
   switch (reason) {
     case 'low_relevance':
       return `В руководстве на ${engine} не нашлось ответа. Рекомендую осмотр и дефектовку узла.`
@@ -62,9 +64,9 @@ function refusalMessage(reason: string, engine: string, detail?: string): string
     case 'insufficient_data':
       return 'Данных недостаточно. Проведите осмотр и дефектовку узла.'
     case 'inapplicable':
-      return detail?.trim() || 'Проверьте двигатель и комплектацию машины. Осмотрите узел по симптомам.'
+      return 'Проверьте двигатель и комплектацию машины. Осмотрите узел по симптомам.'
     default:
-      return detail?.trim() || 'Не удалось обосновать ответ по руководству. Рекомендую осмотр и дефектовку узла.'
+      return 'Не удалось обосновать ответ по руководству. Рекомендую осмотр и дефектовку узла.'
   }
 }
 
