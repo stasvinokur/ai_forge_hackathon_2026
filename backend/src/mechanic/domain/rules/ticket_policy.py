@@ -1,16 +1,18 @@
 """Сборка, проверка и переходы состояния заявки."""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from enum import StrEnum
 
 from pydantic import BaseModel
 
 from mechanic.domain.models import (
+    AnomalyCode,
     Diagnosis,
     DiagnosisStatus,
     Evidence,
     NonEmptyText,
+    Probability,
     TicketDraft,
     TicketRequest,
     TicketState,
@@ -20,7 +22,11 @@ from mechanic.domain.models import (
     VerdictColor,
 )
 from mechanic.domain.parts import KitPart, has_part_number_shape
-from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
+from mechanic.domain.rules.applicability import (
+    INAPPLICABLE_TICKET,
+    ApplicabilityMatrix,
+    check_applicability,
+)
 from mechanic.domain.rules.injection import sanitize_external_text
 from mechanic.domain.rules.numbers import extract_quantities
 from mechanic.domain.rules.triage import TriageThresholds, assess_verdict
@@ -35,18 +41,33 @@ _TRANSITIONS = {
 _COMPOUND_DESIGNATION = re.compile(
     r"(?:[a-zа-яё]+[ \t]+)?[^\W_]+(?:[-./][^\W_]+)+", re.IGNORECASE
 )
+_URGENCY_LEVELS = (Urgency.LOW, Urgency.MEDIUM, Urgency.HIGH)
+_URGENCY_RECOMMENDATIONS = {
+    Urgency.HIGH: "Рекомендуем дефектовку до выпуска в рейс.",
+    Urgency.MEDIUM: "Рекомендуем дефектовку на ближайшем ТО, до него держите машину под наблюдением.",
+    Urgency.LOW: "Рекомендуем осмотреть узел при следующей проверке.",
+}
 
 
 class TicketPolicyError(ValueError):
     """Нельзя оформить заявку или изменить её состояние."""
 
 
+def missing_instruction_message(engine: str, code: str) -> str:
+    return (
+        "В руководстве на этот двигатель нет инструкции по найденной неисправности. "
+        "Заявка недоступна. "
+        "Рекомендуем дефектовку узла по симптомам. "
+        f"Передайте результат проверки: отклонение {code} на двигателе {engine}."
+    )
+
+
 class TicketBlockReason(StrEnum):
     CHECK_FAILED = "Сбой записи — заявка недоступна"
     NORMAL = "Значимых отклонений нет"
     INAPPLICABLE = (
-        "Код не соответствует конструкции двигателя — заявка недоступна "
-        "до решения главного механика"
+        "Код не соответствует конструкции двигателя по карточке машины — вероятная ошибка модели "
+        f"диагностики. {INAPPLICABLE_TICKET}"
     )
     INSPECTION_REQUIRED = "Подтвердите осмотр"
 
@@ -82,21 +103,50 @@ class UrgencyRule(BaseModel, frozen=True):
     reason: NonEmptyText
 
 
+class UrgencyPolicy(BaseModel, extra="forbid", frozen=True):
+    base: dict[AnomalyCode, Urgency]
+    raise_at: Probability
+    lower_preliminary_below: Probability
+
+
 def recommend_urgency(
-    anomaly_type: str, rules: Mapping[str, UrgencyRule]
+    anomaly_type: str,
+    rules: UrgencyPolicy,
+    *,
+    anomaly_score: float | None = None,
+    preliminary: bool = False,
+    saved_urgency: Urgency | None = None,
 ) -> UrgencyRule:
-    return rules.get(anomaly_type) or UrgencyRule(
-        urgency=Urgency.MEDIUM, reason="Для этого кода предусмотрена обычная срочность."
-    )
+    base = rules.base.get(anomaly_type, Urgency.MEDIUM)
+    index = _URGENCY_LEVELS.index(base)
+    adjusted = index
+    reason = f"Базово {base} по {anomaly_type}."
+    if anomaly_score is not None:
+        if anomaly_score >= rules.raise_at:
+            adjusted = min(index + 1, len(_URGENCY_LEVELS) - 1)
+        elif preliminary and anomaly_score < rules.lower_preliminary_below:
+            adjusted = max(index - 1, 0)
+        if adjusted != index:
+            change = "поднято" if adjusted > index else "снижено"
+            score = str(anomaly_score).replace(".", ",")
+            reason = (
+                f"Базово {base} по {anomaly_type}, {change} до {_URGENCY_LEVELS[adjusted]}: "
+                f"уровень отклонения {score}."
+            )
+    urgency = _URGENCY_LEVELS[adjusted]
+    if saved_urgency is not None and saved_urgency != urgency:
+        urgency = saved_urgency
+        reason = f"При создании черновика рекомендована срочность {urgency} по {anomaly_type}."
+    return UrgencyRule(urgency=urgency, reason=f"{reason} {_URGENCY_RECOMMENDATIONS[urgency]}")
 
 
-def _eligible_code(
+def _eligible_verdict(
     vehicle: Vehicle,
     diagnosis: Diagnosis,
     matrix: ApplicabilityMatrix,
     thresholds: TriageThresholds,
     inspection_confirmed: bool,
-) -> str:
+) -> Verdict:
     if diagnosis.vehicle_id != vehicle.vehicle_id:
         raise TicketPolicyError("Проверка относится к другой машине.")
     verdict = assess_verdict(vehicle, diagnosis, matrix, thresholds)
@@ -105,9 +155,7 @@ def _eligible_code(
     )
     if not allowed:
         raise TicketPolicyError(reason)
-    code = diagnosis.anomaly_type
-    assert code is not None
-    return code
+    return verdict
 
 
 def build_ticket_request(
@@ -116,7 +164,7 @@ def build_ticket_request(
     *,
     matrix: ApplicabilityMatrix,
     thresholds: TriageThresholds,
-    urgency_rules: Mapping[str, UrgencyRule],
+    urgency_rules: UrgencyPolicy,
     cited_evidence: Sequence[Evidence],
     conclusion: str,
     operations: Sequence[str],
@@ -125,18 +173,25 @@ def build_ticket_request(
     inspection_confirmed: bool = False,
 ) -> TicketRequest:
     """Собирает поля заявки из диагноза, правил и выбранных источников."""
-    code = _eligible_code(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
+    verdict = _eligible_verdict(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
+    code = diagnosis.anomaly_type
+    assert code is not None
     references = tuple(
         dict.fromkeys(ref for chunk in cited_evidence for ref in chunk.references)
     )
     if not references:
-        raise TicketPolicyError("Для заявки нужна ссылка на руководство.")
+        raise TicketPolicyError(missing_instruction_message(vehicle.engine_model, code))
     request = TicketRequest(
         vehicle_id=diagnosis.vehicle_id,
         session_id=diagnosis.session_id,
         anomaly_type=code,
         conclusion=conclusion,
-        urgency=recommend_urgency(code, urgency_rules).urgency,
+        urgency=recommend_urgency(
+            code,
+            urgency_rules,
+            anomaly_score=diagnosis.anomaly_score,
+            preliminary=verdict.color == VerdictColor.YELLOW_PRELIMINARY,
+        ).urgency,
         operations=tuple(operations),
         spare_parts=tuple(spare_parts),
         references=references,
@@ -152,14 +207,16 @@ def validate_ticket_request(
     *,
     matrix: ApplicabilityMatrix,
     thresholds: TriageThresholds,
-    urgency_rules: Mapping[str, UrgencyRule],
+    urgency_rules: UrgencyPolicy,
     cited_evidence: Sequence[Evidence],
     inspection_confirmed: bool = False,
     urgency_override: Urgency | None = None,
+    recommended_urgency: Urgency | None = None,
     kit: Sequence[KitPart] = (),
 ) -> None:
     """Проверяет данные сохранённого черновика перед отправкой."""
-    code = _eligible_code(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
+    verdict = _eligible_verdict(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
+    code = diagnosis.anomaly_type
     if (request.vehicle_id, request.session_id) != (
         diagnosis.vehicle_id,
         diagnosis.session_id,
@@ -167,9 +224,12 @@ def validate_ticket_request(
         raise TicketPolicyError("Заявка относится к другой машине или проверке.")
     if request.anomaly_type != code:
         raise TicketPolicyError("Код в заявке не совпадает с кодом в проверке.")
-    expected_urgency = (
-        urgency_override or recommend_urgency(code, urgency_rules).urgency
-    )
+    expected_urgency = urgency_override or recommended_urgency or recommend_urgency(
+        request.anomaly_type,
+        urgency_rules,
+        anomaly_score=diagnosis.anomaly_score,
+        preliminary=verdict.color == VerdictColor.YELLOW_PRELIMINARY,
+    ).urgency
     if request.urgency != expected_urgency:
         raise TicketPolicyError(
             "Срочность заявки не совпадает с согласованной срочностью черновика."

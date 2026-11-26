@@ -6,13 +6,14 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, StrictBool, TypeAdapter
 
+from mechanic.application.agent.procedures import ActionForms, ProcedureActions
 from mechanic.application.knowledge import FaultTerms
 from mechanic.domain.delay_cost import DelayCostByEngine, DelayCostRule
 from mechanic.domain.models import AnomalyCode, ManualPage, NonEmptyText
-from mechanic.domain.norms import Norm
+from mechanic.domain.norms import Norm, ProcedureCondition
 from mechanic.domain.parts import KitPart, PartsKit
 from mechanic.domain.rules.applicability import Applicability, ApplicabilityMatrix
-from mechanic.domain.rules.ticket_policy import UrgencyRule
+from mechanic.domain.rules.ticket_policy import UrgencyPolicy
 from mechanic.domain.rules.triage import TriageThresholds
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parents[4] / "config"
@@ -65,6 +66,14 @@ def load_fault_terms(config_dir: Path = DEFAULT_CONFIG_DIR) -> dict[str, FaultTe
     )
 
 
+def load_procedure_actions(config_dir: Path = DEFAULT_CONFIG_DIR) -> ProcedureActions:
+    return ProcedureActions(
+        TypeAdapter(dict[NonEmptyText, ActionForms]).validate_python(
+            _read_yaml(config_dir / "procedure_actions.yaml")
+        )
+    )
+
+
 def load_delay_cost(
     config_dir: Path = DEFAULT_CONFIG_DIR,
 ) -> dict[str, DelayCostRule | DelayCostByEngine]:
@@ -73,8 +82,8 @@ def load_delay_cost(
     )
 
 
-def load_norms(config_dir: Path = DEFAULT_CONFIG_DIR) -> tuple[Norm, ...]:
-    return TypeAdapter(tuple[Norm, ...]).validate_python(
+def load_norms(config_dir: Path = DEFAULT_CONFIG_DIR) -> tuple[Norm | ProcedureCondition, ...]:
+    return TypeAdapter(tuple[Norm | ProcedureCondition, ...]).validate_python(
         _read_yaml(config_dir / "norms.yaml")
     )
 
@@ -94,10 +103,8 @@ def load_parts_kits(
     return kits
 
 
-def load_urgency(config_dir: Path = DEFAULT_CONFIG_DIR) -> dict[str, UrgencyRule]:
-    return TypeAdapter(dict[AnomalyCode, UrgencyRule]).validate_python(
-        _read_yaml(config_dir / "urgency.yaml")
-    )
+def load_urgency(config_dir: Path = DEFAULT_CONFIG_DIR) -> UrgencyPolicy:
+    return UrgencyPolicy.model_validate(_read_yaml(config_dir / "urgency.yaml"))
 
 
 def load_triage(config_dir: Path = DEFAULT_CONFIG_DIR) -> TriageThresholds:

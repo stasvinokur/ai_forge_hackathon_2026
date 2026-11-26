@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import defaultdict
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -17,6 +18,7 @@ from mechanic.application.records import (
     StoredMessage,
     StoredTicket,
     TicketHistoryEntry,
+    VehicleTickets,
     answer_text,
 )
 from mechanic.domain.models import (
@@ -474,6 +476,32 @@ class SQLiteMechanicStore:
             )
             for ticket_id, draft_id, payload, created_by, created_at in rows
         )
+
+    def vehicle_tickets(self) -> dict[str, VehicleTickets]:
+        with self._database.connect(read_only=True) as conn:
+            rows = conn.execute(
+                """
+                SELECT vehicle_id, ticket_id, created_at, session_id FROM tickets
+                UNION ALL
+                SELECT json_extract(payload, '$.vehicle_id'), NULL, created_at, session_id
+                FROM ticket_drafts WHERE state = 'unknown'
+                ORDER BY created_at DESC, session_id
+                """
+            ).fetchall()
+        ids: defaultdict[str, list[str]] = defaultdict(list)
+        unknown: set[str] = set()
+        for vehicle_id, ticket_id, _, _ in rows:
+            if ticket_id is None:
+                unknown.add(vehicle_id)
+            else:
+                ids[vehicle_id].append(ticket_id)
+        return {
+            vehicle_id: VehicleTickets(
+                ticket_ids=tuple(ids.get(vehicle_id, ())),
+                needs_toir_check=vehicle_id in unknown,
+            )
+            for vehicle_id in ids.keys() | unknown
+        }
 
     def list_cost_drafts(self) -> tuple[StoredDraft, ...]:
         with self._database.connect() as conn:

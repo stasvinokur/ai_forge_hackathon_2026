@@ -6,7 +6,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from mechanic.application.records import AuditEntry, PartsOffers, StoredTicket
 from mechanic.application.use_cases.delay_costs import FleetDelayCost
-from mechanic.application.use_cases.mechanic import VehicleHistory
+from mechanic.application.use_cases.mechanic import FleetItem, VehicleHistory
 from mechanic.domain.models import (
     AnomalyCode,
     DiagnosisStatus,
@@ -94,6 +94,31 @@ class VehicleDetail(VehicleSummary):
     sessions: tuple[Session, ...]
 
 
+class VehicleListItem(VehicleSummary):
+    last_anomaly_type: AnomalyCode | None
+    last_anomaly_score: Probability | None
+    recent_scores: Annotated[tuple[TrendPoint, ...], Field(max_length=8)]
+    ticket_ids: tuple[str, ...]
+    needs_toir_check: bool
+
+    @classmethod
+    def from_item(cls, item: FleetItem) -> VehicleListItem:
+        checks = sorted(
+            item.vehicle.sessions, key=lambda check: check.checked_at, reverse=True
+        )[:8]
+        scores = tuple(TrendPoint.from_check(check) for check in reversed(checks))
+        return cls(
+            **VehicleSummary.from_vehicle(
+                item.vehicle, item.triage.status
+            ).model_dump(),
+            last_anomaly_type=checks[0].anomaly_type if checks else None,
+            last_anomaly_score=scores[-1].anomaly_score if scores else None,
+            recent_scores=scores,
+            ticket_ids=item.tickets.ticket_ids,
+            needs_toir_check=item.tickets.needs_toir_check,
+        )
+
+
 class TicketSummary(BaseModel):
     ticket_id: str
     draft_id: str
@@ -151,7 +176,7 @@ class VehicleHistoryResponse(BaseModel):
         )
 
 
-class FleetVehicle(VehicleSummary):
+class FleetVehicle(VehicleListItem):
     reason: str
     repeat_codes: tuple[AnomalyCode, ...]
     has_ticket: bool

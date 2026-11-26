@@ -1,7 +1,7 @@
 """Сценарии диагностики, чата, заявок и обзора парка."""
 
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 from time import monotonic
 from typing import Literal
@@ -31,6 +31,7 @@ from mechanic.application.records import (
     StoredDraft,
     StoredMessage,
     StoredTicket,
+    VehicleTickets,
 )
 from mechanic.application.use_cases.delay_costs import DelayCostService, FleetDelayCost
 from mechanic.application.vehicle_checks import resolve_check
@@ -54,7 +55,7 @@ from mechanic.domain.rules.injection import sanitize_diagnosis
 from mechanic.domain.rules.ticket_policy import (
     TicketBlockReason,
     TicketPolicyError,
-    UrgencyRule,
+    UrgencyPolicy,
     recommend_urgency,
     ticket_availability,
     transition_ticket,
@@ -151,6 +152,7 @@ class FleetItem(BaseModel, frozen=True):
     triage: TriageResult
     repeat_codes: tuple[AnomalyCode, ...]
     delay_cost: FleetDelayCost | None
+    tickets: VehicleTickets
 
 
 class FleetOverview(BaseModel, frozen=True):
@@ -169,7 +171,7 @@ class MechanicService:
         store: MechanicStore,
         applicability: ApplicabilityMatrix,
         thresholds: TriageThresholds,
-        urgency_rules: Mapping[str, UrgencyRule],
+        urgency_rules: UrgencyPolicy,
         parts_kits: PartsKits | None = None,
         delay_costs: DelayCostService | None = None,
     ) -> None:
@@ -465,6 +467,7 @@ class MechanicService:
             for ref in chunk.references
         }
         selected = set(draft.payload.spare_parts)
+        check = self._store.get_check(draft.payload.vehicle_id, draft.payload.session_id)
         return TicketDraftView(
             draft_id=draft.draft_id,
             revision=draft.revision,
@@ -472,7 +475,11 @@ class MechanicService:
             recommended_urgency=draft.recommended_urgency,
             urgency=draft.payload.urgency,
             urgency_reason=recommend_urgency(
-                draft.payload.anomaly_type, self._urgency_rules
+                draft.payload.anomaly_type,
+                self._urgency_rules,
+                anomaly_score=check.diagnosis.anomaly_score if check is not None else None,
+                preliminary=check is not None and check.verdict.color == VerdictColor.YELLOW_PRELIMINARY,
+                saved_urgency=draft.recommended_urgency,
             ).reason,
             payload=draft.payload,
             references_ui=tuple(
@@ -510,7 +517,23 @@ class MechanicService:
             cited_evidence=draft.cited_evidence,
             inspection_confirmed=result.inspection_confirmed,
             urgency_override=draft.urgency_override,
-            kit=self._parts_kits.get((vehicle.engine_model, draft.payload.anomaly_type), ()),
+            recommended_urgency=draft.recommended_urgency,
+            kit=self._parts_kits.get(
+                (vehicle.engine_model, draft.payload.anomaly_type), ()
+            ),
+        )
+        cited_references = set(draft.payload.references)
+        instructions = tuple(
+            evidence
+            for evidence in draft.cited_evidence
+            if cited_references.intersection(evidence.references)
+        )
+        self._agent.validate_ticket_text(
+            vehicle.engine_model,
+            draft.payload.anomaly_type,
+            draft.payload.conclusion,
+            draft.payload.operations,
+            instructions,
         )
         approved = (
             transition_ticket(draft, TicketState.APPROVED)
@@ -582,10 +605,17 @@ class MechanicService:
     def list_tickets(self, vehicle_id: str | None = None) -> tuple[StoredTicket, ...]:
         return self._store.list_tickets(vehicle_id)
 
-    def fleet_overview(self, *, engine_model: str | None = None) -> FleetOverview:
-        in_repair = {ticket.payload.vehicle_id for ticket in self._store.list_tickets()}
+    def fleet_overview(
+        self, *, engine_model: str | None = None, include_delay_costs: bool = True
+    ) -> FleetOverview:
+        tickets = self._store.vehicle_tickets()
+        empty = VehicleTickets()
         items = [
-            self._fleet_item(vehicle, in_repair=vehicle.vehicle_id in in_repair)
+            self._fleet_item(
+                vehicle,
+                tickets.get(vehicle.vehicle_id, empty),
+                include_delay_costs=include_delay_costs,
+            )
             for vehicle in self._vehicles.list_vehicles()
             if engine_model is None or vehicle.engine_model == engine_model
         ]
@@ -601,14 +631,24 @@ class MechanicService:
             counts[item.triage.status] += 1
         return FleetOverview(vehicles=tuple(items), counts=counts)
 
-    def _fleet_item(self, vehicle: Vehicle, *, in_repair: bool) -> FleetItem:
+    def _fleet_item(
+        self, vehicle: Vehicle, tickets: VehicleTickets, *, include_delay_costs: bool
+    ) -> FleetItem:
         triage = assess_triage(
-            vehicle, self._applicability, self._thresholds, in_repair=in_repair
+            vehicle,
+            self._applicability,
+            self._thresholds,
+            in_repair=bool(tickets.ticket_ids),
         )
         delay_cost = None
-        if self._delay_costs is not None and triage.status in (
-            TriageStatus.QUARANTINE,
-            TriageStatus.ATTENTION,
+        if (
+            include_delay_costs
+            and self._delay_costs is not None
+            and triage.status
+            in (
+                TriageStatus.QUARANTINE,
+                TriageStatus.ATTENTION,
+            )
         ):
             # При совпадении времени triage берёт последнюю запись с этим временем.
             latest = max(
@@ -629,6 +669,7 @@ class MechanicService:
             triage=triage,
             repeat_codes=_repeat_codes(vehicle),
             delay_cost=delay_cost,
+            tickets=tickets,
         )
 
     def audit_list(

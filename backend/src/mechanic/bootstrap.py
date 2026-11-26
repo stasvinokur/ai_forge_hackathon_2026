@@ -2,7 +2,7 @@
 
 import logging
 from asyncio import Lock
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from sqlite3 import Error as SQLiteError
 from weakref import WeakValueDictionary
@@ -31,7 +31,7 @@ from mechanic.application.use_cases.question_quota import DailyQuestionQuota
 from mechanic.domain.models import Role, User
 from mechanic.domain.parts import PartsKits
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
-from mechanic.domain.rules.ticket_policy import UrgencyRule
+from mechanic.domain.rules.ticket_policy import UrgencyPolicy
 from mechanic.domain.rules.triage import TriageThresholds
 from mechanic.infrastructure.auth.argon2 import Argon2Hasher
 from mechanic.infrastructure.auth.jwt_cookie import JwtCookieIssuer
@@ -42,6 +42,7 @@ from mechanic.infrastructure.config_files import (
     load_fault_terms,
     load_norms,
     load_parts_kits,
+    load_procedure_actions,
     load_triage,
     load_urgency,
 )
@@ -73,7 +74,6 @@ from mechanic.presentation.api.workshop import chief_router
 from mechanic.presentation.api.workshop import router as workshop_router
 
 logger = logging.getLogger(__name__)
-_INDEX_DIR = DEFAULT_CONFIG_DIR.parent / "data" / "index"
 _PRICES_DIR = DEFAULT_CONFIG_DIR.parent / "data" / "prices"
 _MANUALS_CONFIG = DEFAULT_CONFIG_DIR / "manuals.yaml"
 
@@ -107,11 +107,11 @@ def build_refusal_policy(settings: Settings) -> RefusalPolicy:
 
 
 def _load_knowledge(
-    embedder: OllamaEmbeddings,
+    settings: Settings, embedder: OllamaEmbeddings,
 ) -> tuple[HybridSearch, IndexedManualPages]:
     return (
-        HybridSearch(_INDEX_DIR, _MANUALS_CONFIG, embedder),
-        IndexedManualPages(_INDEX_DIR / "chunks.jsonl", _MANUALS_CONFIG),
+        HybridSearch(settings.index_dir, _MANUALS_CONFIG, embedder),
+        IndexedManualPages(settings.index_dir / "chunks.jsonl", _MANUALS_CONFIG),
     )
 
 
@@ -123,7 +123,7 @@ def _assemble_agent(
     pages: IndexedManualPages,
     applicability: ApplicabilityMatrix,
     thresholds: TriageThresholds,
-    urgency_rules: Mapping[str, UrgencyRule],
+    urgency_rules: UrgencyPolicy,
     refusal_policy: RefusalPolicy,
     parts_kits: PartsKits,
     *,
@@ -139,6 +139,7 @@ def _assemble_agent(
         manuals_by_engine=pages.manuals_by_engine,
         applicability=applicability,
         fault_terms=load_fault_terms(),
+        procedure_actions=load_procedure_actions(),
         thresholds=thresholds,
         urgency_rules=urgency_rules,
         norms=load_norms(),
@@ -157,7 +158,7 @@ async def build_agent(
         httpx.AsyncClient(base_url=settings.mock_ml_url) as ml_client,
         _agent_resources(settings) as (llm, embedder, parts_search),
     ):
-        knowledge, pages = _load_knowledge(embedder)
+        knowledge, pages = _load_knowledge(settings, embedder)
         yield _assemble_agent(
             JsonVehicleRepo(settings.vehicles_path),
             MlHttpClient(ml_client),
@@ -245,8 +246,9 @@ def build_app(
             ) as readiness_client,
             _agent_resources(config, llm) as (chat_model, embedder, parts_search),
         ):
+            index_error = None
             try:
-                knowledge, pages = _load_knowledge(embedder)
+                knowledge, pages = _load_knowledge(config, embedder)
             except (
                 OSError,
                 ValueError,
@@ -255,9 +257,13 @@ def build_app(
                 EmbeddingIndexError,
                 yaml.YAMLError,
             ) as error:
-                logger.error(
-                    "Не удалось загрузить индекс знаний (%s).", type(error).__name__
-                )
+                if isinstance(error, FileNotFoundError) and error.filename == str(
+                    config.index_dir / "chunks.jsonl"
+                ):
+                    index_error = "Индекс руководств не найден: make manuals && make index"
+                else:
+                    index_error = f"Не удалось загрузить индекс знаний ({type(error).__name__})."
+                logger.error("%s", index_error)
                 knowledge = pages = None
 
             benchmarks = EisPriceIndex(_PRICES_DIR)
@@ -269,6 +275,7 @@ def build_app(
                 readiness_client,
                 config,
                 prices_available=benchmarks.available,
+                index_error=index_error,
             )
             if not database_ready or knowledge is None or pages is None:
                 yield

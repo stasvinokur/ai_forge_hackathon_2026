@@ -52,6 +52,7 @@ class DependencyReadiness:
         settings: Settings,
         *,
         prices_available: bool,
+        index_error: str | None = None,
     ) -> None:
         self._database = database
         self._chunk_count = chunk_count
@@ -60,6 +61,7 @@ class DependencyReadiness:
         self._external = external
         self._settings = settings
         self._prices_available = prices_available
+        self._index_error = index_error
 
     async def checks(self) -> tuple[ReadinessCheck, ...]:
         probes = (
@@ -82,6 +84,8 @@ class DependencyReadiness:
         return True, "SQLite отвечает."
 
     async def _index(self) -> tuple[bool, str]:
+        if self._index_error is not None:
+            return False, self._index_error
         count = self._chunk_count()
         return count > 0, f"Чанков загружено: {count}."
 

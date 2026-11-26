@@ -18,6 +18,7 @@ from mechanic.application.records import (
     StoredMessage,
     StoredTicket,
     TicketHistoryEntry,
+    VehicleTickets,
 )
 from mechanic.domain.models import (
     Diagnosis,
@@ -198,6 +199,8 @@ class MechanicStore(Protocol):
     def list_tickets(
         self, vehicle_id: str | None = None
     ) -> tuple[StoredTicket, ...]: ...
+
+    def vehicle_tickets(self) -> dict[str, VehicleTickets]: ...
 
     def list_cost_drafts(self) -> tuple[StoredDraft, ...]: ...
 

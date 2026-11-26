@@ -58,6 +58,11 @@ class StoredTicket(BaseModel, frozen=True):
     created_at: AwareDatetime
 
 
+class VehicleTickets(BaseModel, frozen=True):
+    ticket_ids: tuple[str, ...] = ()
+    needs_toir_check: bool = False
+
+
 class TicketHistoryEntry(BaseModel, frozen=True):
     draft_id: str
     ticket_id: str | None

@@ -35,3 +35,10 @@ class Norm(BaseModel, extra="forbid", frozen=True):
     quote: NonEmptyText
     fault_codes: frozenset[AnomalyCode] = frozenset()
     compare_across_conditions: bool = False
+
+
+class ProcedureCondition(BaseModel, extra="forbid", frozen=True):
+    parameter: NonEmptyText
+    value: NonEmptyText
+    conditions: NonEmptyText
+    ref: ManualPage

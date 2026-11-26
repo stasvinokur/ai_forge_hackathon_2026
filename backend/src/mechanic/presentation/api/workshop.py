@@ -34,6 +34,7 @@ from mechanic.presentation.api.schemas import (
     TicketSummary,
     VehicleDetail,
     VehicleHistoryResponse,
+    VehicleListItem,
     VehicleSummary,
 )
 
@@ -86,10 +87,10 @@ QuestionQuota = Annotated[DailyQuestionQuota, Depends(_get_question_quota)]
 
 
 @router.get("/vehicles", summary="Машины и последние проверки")
-def vehicles(service: Service) -> list[VehicleSummary]:
+def vehicles(service: Service) -> list[VehicleListItem]:
     return [
-        VehicleSummary.from_vehicle(item.vehicle, item.triage.status)
-        for item in service.fleet_overview().vehicles
+        VehicleListItem.from_item(item)
+        for item in service.fleet_overview(include_delay_costs=False).vehicles
     ]
 
 
@@ -267,9 +268,7 @@ def fleet(service: Service, engine_model: NonEmptyText | None = None) -> FleetRe
         counts=FleetCounts.model_validate(overview.counts),
         vehicles=tuple(
             FleetVehicle(
-                **VehicleSummary.from_vehicle(
-                    item.vehicle, item.triage.status
-                ).model_dump(),
+                **VehicleListItem.from_item(item).model_dump(),
                 reason=item.triage.reason,
                 repeat_codes=item.repeat_codes,
                 has_ticket=item.triage.status == TriageStatus.IN_REPAIR,

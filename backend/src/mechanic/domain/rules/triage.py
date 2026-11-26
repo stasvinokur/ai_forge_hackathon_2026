@@ -15,7 +15,11 @@ from mechanic.domain.models import (
     Verdict,
     VerdictColor,
 )
-from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
+from mechanic.domain.rules.applicability import (
+    ApplicabilityMatrix,
+    check_applicability,
+    inapplicable_code_message,
+)
 
 _REPEAT_CHECK = "Запись непригодна для проверки. Повторите запись."
 _WEAK_SIGNAL = (
@@ -93,7 +97,11 @@ def assess_verdict(
         if not applicability.applicable:
             return Verdict(
                 color=VerdictColor.YELLOW_PRELIMINARY,
-                reasons=("Код требует проверки.", applicability.reason, _CHECK_ENGINE),
+                reasons=(
+                    "Код требует проверки.",
+                    inapplicable_code_message(vehicle.engine_model, code),
+                    applicability.reason,
+                ),
                 references=(applicability.ref,)
                 if applicability.ref is not None
                 else (),
@@ -194,7 +202,7 @@ def _classify_latest(
     if not applicability.applicable:
         return (
             TriageStatus.ATTENTION,
-            f"{applicability.reason} Проверьте комплектацию машины.",
+            inapplicable_code_message(vehicle.engine_model, code),
         )
 
     score = latest.anomaly_score

@@ -15,6 +15,17 @@ class Applicability(BaseModel, frozen=True):
 
 type ApplicabilityMatrix = Mapping[str, Mapping[str, Applicability]]
 
+INAPPLICABLE_TICKET = "Заявка недоступна до уточнения данных"
+
+
+def inapplicable_code_message(engine_model: str, anomaly_type: str) -> str:
+    return (
+        f"Код {anomaly_type} не соответствует двигателю {engine_model} по карточке машины — "
+        "вероятная ошибка модели диагностики, а не диагноз. "
+        "Нормативы и процедуры по этому коду не применяются. "
+        "Повторите проверку или проведите дефектовку узла по симптомам."
+    )
+
 
 def check_applicability(
     engine_model: str, anomaly_type: str, matrix: ApplicabilityMatrix

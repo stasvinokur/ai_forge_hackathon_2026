@@ -34,6 +34,7 @@ class Settings(BaseSettings):
 
     embed_base_url: str = "http://localhost:11434"
     embed_model: str = "bge-m3"
+    index_dir: Path = Path("data/index")
     refusal_score_enabled: bool = True
     refusal_min_bm25_score: float = Field(default=3.5, ge=0, allow_inf_nan=False)
     refusal_min_cosine_similarity: float = Field(default=0.55, ge=-1, le=1)
@@ -95,8 +96,18 @@ class Settings(BaseSettings):
         return secret
 
     @field_validator(
-        "vehicles_path", "fault_types_path", "llm_pricing_path", "database_path"
+        "vehicles_path",
+        "fault_types_path",
+        "llm_pricing_path",
+        "database_path",
+        "index_dir",
     )
     @classmethod
     def resolve_data_path(cls, path: Path) -> Path:
         return path if path.is_absolute() else _REPO_ROOT / path
+
+
+class EnvironmentSettings(Settings):
+    """Настройки локальных команд из переменных окружения."""
+
+    model_config = SettingsConfigDict(env_file=None)
