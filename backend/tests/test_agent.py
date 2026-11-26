@@ -16,9 +16,11 @@ from mechanic.application.ports import (
     LLMUsage,
 )
 from mechanic.domain.models import Diagnosis, Evidence, Role, User
+from mechanic.domain.norms import Norm
 from mechanic.infrastructure.config_files import (
     load_applicability,
     load_fault_terms,
+    load_norms,
     load_triage,
     load_urgency,
 )
@@ -108,6 +110,7 @@ def _make_agent(
     search: FixtureSearch | None = None,
     ml: FixtureML | None = None,
     policy: RefusalPolicy | None = None,
+    norms: tuple[Norm, ...] | None = None,
 ) -> Agent:
     return Agent(
         vehicles=repo,
@@ -121,6 +124,7 @@ def _make_agent(
         fault_terms=load_fault_terms(),
         thresholds=load_triage(),
         urgency_rules=load_urgency(),
+        norms=load_norms() if norms is None else norms,
         refusal_policy=policy,
     )
 
@@ -271,6 +275,175 @@ async def test_c1_verdict_shield_explanation_and_requested_draft(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "vehicle_id",
+        "session_id",
+        "engine",
+        "color",
+        "chunk",
+        "designation",
+        "page",
+        "checks",
+    ),
+    [
+        (
+            "T792HO98",
+            "S-0043",
+            "ЯМЗ-236М2",
+            "red",
+            PRESSURE,
+            "236-3902150-Б РЭ",
+            19,
+            "На прогретом двигателе: 400–700 кПа при 2100 об/мин и не менее 100 кПа на холостом ходу.",
+        ),
+        (
+            "A464EP47",
+            "S-0096",
+            "ЯМЗ-536",
+            "yellow_preliminary",
+            "yamz536_re:158:01",
+            "536.3902150 РЭ",
+            158,
+            "При 80–100 °С: 400–635 кПа на номинальной частоте и не менее 100 кПа при 700±50 об/мин.",
+        ),
+    ],
+)
+async def test_f02_uses_diagnosis_norms_without_search(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+    vehicle_id: str,
+    session_id: str,
+    engine: str,
+    color: str,
+    chunk: str,
+    designation: str,
+    page: int,
+    checks: str,
+) -> None:
+    limitations = "После длительной эксплуатации допускается не ниже 300 кПа на номинальной частоте."
+    diagnosis_call = _call("get_diagnosis", session_id=session_id)
+    llm = ScriptedLLM(
+        diagnosis_call,
+        diagnosis_call,
+        _call(
+            "final_answer",
+            kind="diagnostic",
+            sections={
+                "observations": "Отклонение F02.",
+                "checks": checks,
+                "limitations": limitations,
+            },
+            evidence_ids=[chunk],
+        ),
+    )
+    search = FixtureSearch()
+    ml = (
+        FixtureML(repo, confidence=0.55)
+        if color == "yellow_preliminary"
+        else FixtureML(repo)
+    )
+    agent = _make_agent(repo, pages, llm, search=search, ml=ml)
+    events = await _run(
+        agent, "Объясни проверку.", vehicle_id=vehicle_id, session_id=session_id
+    )
+
+    assert not search.calls and ml.calls == [(vehicle_id, session_id)]
+    assert [event.event for event in events].count("verdict") == 1
+    assert _data(events, "verdict")["color"] == color
+    first, second = map(json.loads, llm.tool_messages())
+    assert first == second
+    (source,) = first["norms"]
+    assert source["engines"] == [engine]
+    assert source["chunk_id"] == chunk and source["pdf_pages"] == [page]
+    assert "<external_data>" in source["fragment"]
+    norms = [
+        norm
+        for norm in load_norms()
+        if norm.engine == engine and "F02" in norm.fault_codes
+    ]
+    assert source["limits"] == [
+        {
+            "parameter": norm.parameter,
+            "value": norm.value.model_dump(exclude_none=True),
+            "unit": norm.unit,
+            "conditions": norm.conditions,
+        }
+        for norm in norms
+    ]
+    answer = _data(events, "answer")
+    assert answer["sections"] == {
+        "observations": "Отклонение F02.",
+        "checks": checks,
+        "limitations": limitations,
+    }
+    assert answer["citations"] == [
+        {
+            "chunk_id": chunk,
+            "doc_id": chunk.split(":")[0],
+            "designation": designation,
+            "pdf_page": page,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_f02_without_norm_for_vehicle_engine_cannot_cite_yamz(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0139"),
+        _diagnostic_final(),
+        _diagnostic_final(),
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch()),
+        "Объясни проверку.",
+        vehicle_id="H275AA47",
+        session_id="S-0139",
+    )
+
+    assert json.loads(llm.tool_messages()[0])["norms"] == []
+    assert json.loads(llm.tool_messages()[1])["unsupported_numbers"] == [
+        "400–700 кПа",
+        "2100 об/мин",
+    ]
+    answer = _data(events, "answer")
+    assert answer["refusal_reason"] == "insufficient_data" and answer["citations"] == []
+    assert "400–700" not in str(answer["sections"])
+
+
+@pytest.mark.asyncio
+async def test_norm_requires_matching_code_and_quote_on_referenced_page(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    norm = next(
+        norm
+        for norm in load_norms()
+        if norm.engine == "ЯМЗ-236М2" and "F02" in norm.fault_codes
+    )
+    wrong_code = norm.model_copy(update={"fault_codes": frozenset({"F01"})})
+    wrong_quote = norm.model_copy(
+        update={"quote": "Норматив без цитаты в руководстве."}
+    )
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call(
+            "final_answer",
+            kind="diagnostic",
+            sections={},
+            evidence_ids=[],
+            refusal_reason="Нет источника.",
+        ),
+    )
+    await _run(
+        _make_agent(repo, pages, llm, norms=(wrong_code, wrong_quote)),
+        "Объясни проверку.",
+    )
+    assert json.loads(llm.tool_messages()[0])["norms"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("has_source", [True, False])
 async def test_c2_drive_question(
     repo: JsonVehicleRepo, pages: IndexedManualPages, has_source: bool
@@ -400,7 +573,7 @@ async def test_search_and_page_are_locked_to_vehicle_engine(
             "T792HO98",
             "unsupported_engine",
         ),
-        ("Как проверить турбокомпрессор?", "H142OX78", "inapplicable"),
+        ("Как проверить турбокомпрессор по коду F09?", "H142OX78", "inapplicable"),
         ("Какой зазор свечей зажигания?", "K354KC98", "inapplicable"),
     ],
 )
@@ -421,6 +594,25 @@ async def test_code_refuses_before_llm_or_search(
     if reason == "unsupported_engine":
         assert not answer["citations"]
         assert not any(char.isdigit() for char in str(answer["sections"]))
+
+
+@pytest.mark.asyncio
+async def test_component_question_can_explain_inapplicability_with_a_source(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    agent = _make_agent(repo, pages, ScriptedLLM())
+    events = await _run(
+        agent, "Подскажи, как проверить турбокомпрессор?", vehicle_id="C933KX98"
+    )
+    answer = _data(events, "answer")
+    assert answer["refusal_reason"] is None
+    assert "газодинамический" in str(answer["sections"])
+    assert isinstance(answer["citations"], list)
+    assert {
+        (ref["doc_id"], ref["pdf_page"])
+        for ref in answer["citations"]
+        if isinstance(ref, dict)
+    } == {("zmz409_rk", 64)}
 
 
 @pytest.mark.asyncio
@@ -496,6 +688,24 @@ async def test_relevance_threshold_uses_raw_scores_only(
         "Какое давление масла?",
     )
     assert _data(events, "answer")["refusal_reason"] == "low_relevance"
+
+
+@pytest.mark.asyncio
+async def test_direct_answer_uses_only_the_answer_section(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    llm = ScriptedLLM(
+        _call("read_page", doc_id="yamz236_re", pdf_page=19),
+        _call(
+            "final_answer",
+            kind="direct",
+            sections={"answer": "Норма 400–700 кПа.", "limitations": "Не нужно 777 кПа."},
+            evidence_ids=[PRESSURE],
+        ),
+    )
+    events = await _run(_make_agent(repo, pages, llm), "Какое давление масла?")
+    assert _data(events, "answer")["sections"] == {"answer": "Норма 400–700 кПа."}
+    assert len(llm.messages) == 2
 
 
 @pytest.mark.asyncio

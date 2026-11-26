@@ -11,12 +11,12 @@ import yaml
 from pydantic import TypeAdapter
 
 from mechanic.domain.models import ManualPage, Urgency, Vehicle, VerdictColor
+from mechanic.domain.norms import NormRange
 from mechanic.domain.rules.applicability import check_applicability
 from mechanic.domain.rules.ticket_policy import recommend_urgency
 from mechanic.domain.rules.triage import TriageStatus, assess_triage, assess_verdict
 from mechanic.infrastructure.config_files import (
     DEFAULT_CONFIG_DIR,
-    NormRange,
     load_applicability,
     load_fault_terms,
     load_norms,

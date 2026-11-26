@@ -11,7 +11,7 @@ from threading import Barrier
 
 import jwt
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import SettingsConfigDict
@@ -25,7 +25,7 @@ from mechanic.infrastructure.persistence import database as database_module
 from mechanic.infrastructure.persistence.database import Database
 from mechanic.infrastructure.settings import Settings
 from mechanic.presentation.api import rate_limit
-from mechanic.presentation.api.auth import SESSION_COOKIE, require_role
+from mechanic.presentation.api.auth import SESSION_COOKIE
 
 
 class LocalSettings(Settings):
@@ -46,17 +46,7 @@ def config(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def app(config: Settings) -> FastAPI:
-    app = build_app(config)
-
-    @app.get("/api/vehicles", dependencies=[Depends(require_role(Role.MECHANIC))])
-    def vehicles() -> dict[str, bool]:
-        return {"ok": True}
-
-    @app.get("/api/fleet", dependencies=[Depends(require_role(Role.CHIEF))])
-    def fleet() -> dict[str, bool]:
-        return {"ok": True}
-
-    return app
+    return build_app(config)
 
 
 @pytest.fixture
@@ -252,7 +242,7 @@ def test_seed_keeps_only_password_hashes_and_preserves_rows_on_restart(
     user_rows_sql = "SELECT role, password_hash FROM users ORDER BY role"
     with TestClient(build_app(config)), database.connect() as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
         assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
         columns = conn.execute("PRAGMA table_info(users)").fetchall()
         assert {column[1] for column in columns} == {
@@ -358,7 +348,7 @@ def test_concurrent_database_initialization(config: Settings) -> None:
             startup.result()
 
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
 
 
 def test_seed_rolls_back_if_roles_share_login(config: Settings) -> None:

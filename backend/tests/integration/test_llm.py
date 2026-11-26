@@ -194,6 +194,7 @@ async def test_invalid_final_answer_is_corrected_once(
     assert result.tool_calls == (LLMToolCall("call_1", "final_answer", _FINAL_ARGS),)
     assert result.attempt_usages == (_USAGE, _USAGE)
     assert result.usage == LLMUsage(200, 40, 50, Decimal("0.0000933"))
+    assert result.error_detail is not None and problem in result.error_detail
 
 
 @pytest.mark.asyncio
@@ -211,6 +212,8 @@ async def test_invalid_final_answer_has_no_third_attempt(
 
     assert isinstance(raised.value, ContractError)
     assert raised.value.attempt_usages == (_USAGE, _USAGE)
+    assert raised.value.usage == LLMUsage(200, 40, 50, Decimal("0.0000933"))
+    assert raised.value.error_detail
     assert next(responses, None) is None
 
 
@@ -235,10 +238,32 @@ async def test_final_answer_rejects_other_tool_calls(
 
     async with aclosing(_mock_adapter(lambda _: next(responses))) as adapter:
         with pytest.raises(OllamaContractError, match="один вызов") as raised:
-            await adapter.chat(_PROMPT, [_FINAL, _SEARCH])
+            await adapter.chat(_PROMPT, [_FINAL, _SEARCH], "final_answer")
 
     assert raised.value.attempt_usages == (_USAGE, None)
     assert next(responses, None) is None
+
+
+@pytest.mark.asyncio
+async def test_auto_preserves_mixed_tool_batch_for_the_agent() -> None:
+    search = {
+        "type": "function",
+        "id": "call_2",
+        "function": {"name": "search_manual", "arguments": '{"query":"Регламент"}'},
+    }
+    async with aclosing(
+        _mock_adapter(
+            lambda _: _completion(
+                tool="final_answer", args=_FINAL_ARGS, extra_call=search
+            )
+        )
+    ) as adapter:
+        response = await adapter.chat(_PROMPT, [_FINAL, _SEARCH])
+    assert [(call.id, call.name) for call in response.tool_calls] == [
+        ("call_1", "final_answer"),
+        ("call_2", "search_manual"),
+    ]
+    assert response.attempt_usages == (_USAGE,)
 
 
 @pytest.mark.asyncio

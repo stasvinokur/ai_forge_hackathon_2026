@@ -1,9 +1,126 @@
-import { render, screen } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import { ApiError } from '../application/ports'
+import type { MechanicApi } from '../application/ports'
+import type { SessionUser } from '../domain/auth'
 import { App } from './App'
 
-test('показывает стартовый экран на главной странице', () => {
-  render(<App />)
+const mechanic = { login: 'mechanic', role: 'mechanic', consentGranted: true } as const
+const chief = { login: 'chief', role: 'chief', consentGranted: true } as const
 
-  expect(screen.getByRole('heading', { level: 1, name: 'Цифровой механик' })).toBeTruthy()
+function openPage(path: string, user: SessionUser | null, overrides: Partial<MechanicApi> = {}) {
+  window.history.replaceState(null, '', path)
+  const api: MechanicApi = {
+    getSession: vi.fn().mockResolvedValue(user),
+    login: vi.fn().mockResolvedValue(mechanic),
+    acceptConsent: vi.fn().mockResolvedValue(mechanic),
+    logout: vi.fn().mockResolvedValue(undefined),
+    listVehicles: vi.fn().mockResolvedValue([]),
+    getVehicle: vi.fn(),
+    chat: vi.fn(),
+    getChatMessages: vi.fn().mockResolvedValue([]),
+    getPdfPage: vi.fn(),
+    confirmInspection: vi.fn(),
+    listTickets: vi.fn().mockResolvedValue([]),
+    updateTicketDraft: vi.fn(),
+    confirmTicketDraft: vi.fn(),
+    ...overrides,
+  }
+  render(<App api={api} />)
+  return api
+}
+
+afterEach(cleanup)
+
+test.each([
+  ['/fleet', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/mechanic', chief, '/fleet', 'Парк техники'],
+  ['/', chief, '/fleet', 'Парк техники'],
+  ['/consent', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/login', chief, '/fleet', 'Парк техники'],
+  ['/mechanic', null, '/login', 'Вход в систему'],
+  ['/fleet', { ...mechanic, consentGranted: false }, '/consent', 'Согласие на обработку персональных данных'],
+] as const)('AuthGuard открывает %s для %j по маршруту %s', async (path, user, destination, title) => {
+  openPage(path, user)
+
+  expect(await screen.findByRole('heading', { name: title })).toBeTruthy()
+  expect(window.location.pathname).toBe(destination)
+})
+
+test.each([
+  [new ApiError(401), 'Неверный логин или пароль.'],
+  [new ApiError(429), 'Слишком много попыток входа. Попробуйте позже.'],
+  [new TypeError(), 'Не удалось войти. Попробуйте ещё раз.'],
+])('LoginPage обрабатывает отклонённый Promise и показывает %s', async (error, message) => {
+  const api = openPage('/', null, { login: vi.fn().mockRejectedValue(error) })
+
+  await screen.findByRole('heading', { name: 'Вход в систему' })
+  fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'mechanic' } })
+  fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: crypto.randomUUID() } })
+  fireEvent.click(screen.getByRole('button', { name: 'Войти' }))
+
+  expect((await screen.findByRole('alert')).textContent).toBe(message)
+  expect(api.login).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Войти' }).disabled).toBe(false)
+  expect(window.location.pathname).toBe('/login')
+})
+
+test('требует явное согласие и возвращает на вход после выхода', async () => {
+  const api = openPage('/mechanic', { ...mechanic, consentGranted: false })
+  const submit = await screen.findByRole<HTMLButtonElement>('button', { name: 'Подтвердить согласие' })
+  expect(submit.disabled).toBe(true)
+  fireEvent.submit(submit.form!)
+  expect(api.acceptConsent).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Согласен на обработку персональных данных' }))
+  fireEvent.click(submit)
+
+  expect(await screen.findByRole('heading', { name: 'Рабочее место механика' })).toBeTruthy()
+  expect(api.acceptConsent).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('Механик', { exact: true })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Выйти' }))
+
+  expect(await screen.findByRole('heading', { name: 'Вход в систему' })).toBeTruthy()
+  expect(api.logout).toHaveBeenCalledTimes(1)
+})
+
+test('показывает ошибки проверки сессии и повторного запроса', async () => {
+  const api = openPage('/fleet', null, { getSession: vi.fn().mockRejectedValue(new TypeError()) })
+
+  const retry = await screen.findByRole('button', { name: 'Повторить' })
+  fireEvent.click(retry)
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Не удалось проверить вход. Попробуйте ещё раз.')
+  expect(api.getSession).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('heading', { name: 'Парк техники' })).toBeNull()
+})
+
+test('показывает ошибку выхода и сохраняет рабочий экран', async () => {
+  openPage('/fleet', chief, { logout: vi.fn().mockRejectedValue(new TypeError()) })
+
+  await screen.findByRole('heading', { name: 'Парк техники' })
+  fireEvent.click(screen.getByRole('button', { name: 'Выйти' }))
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Не удалось выйти. Попробуйте ещё раз.')
+  expect(window.location.pathname).toBe('/fleet')
+})
+
+test('обрабатывает отказ при сохранении согласия и блокирует выход до ответа', async () => {
+  let rejectConsent!: (reason: unknown) => void
+  const pendingConsent = new Promise<SessionUser>((_, reject) => {
+    rejectConsent = reject
+  })
+  const api = openPage('/consent', { ...mechanic, consentGranted: false }, {
+    acceptConsent: vi.fn().mockReturnValue(pendingConsent),
+  })
+  const consent = await screen.findByRole('checkbox', { name: 'Согласен на обработку персональных данных' })
+  fireEvent.click(consent)
+  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить согласие' }))
+
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Выйти' }).disabled).toBe(true)
+  expect(api.logout).not.toHaveBeenCalled()
+  rejectConsent(new TypeError())
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Не удалось сохранить согласие. Попробуйте ещё раз.')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Подтвердить согласие' }).disabled).toBe(false)
 })
