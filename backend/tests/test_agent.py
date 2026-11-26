@@ -10,6 +10,7 @@ from mechanic.application.agent import Agent, AgentEvent, RefusalPolicy
 from mechanic.application.errors import ExternalServiceError
 from mechanic.application.ports import (
     LLMMessage,
+    LLMPort,
     LLMResult,
     LLMTool,
     LLMToolCall,
@@ -27,6 +28,7 @@ from mechanic.infrastructure.config_files import (
     load_urgency,
 )
 from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
+from mechanic.infrastructure.llm.template import TemplateLLM
 from mechanic.infrastructure.manual_pages import IndexedManualPages
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -138,7 +140,7 @@ class FixtureParts:
 def _make_agent(
     repo: JsonVehicleRepo,
     pages: IndexedManualPages,
-    llm: ScriptedLLM,
+    llm: LLMPort,
     *,
     search: FixtureSearch | None = None,
     ml: FixtureML | None = None,
@@ -630,7 +632,9 @@ async def test_step_excerpt_supports_operation_and_its_node(
     events = await _run(
         _make_agent(repo, pages, llm, search=search), "Объясни проверку."
     )
-    sections = _data(events, "answer")["sections"]
+    answer = _data(events, "answer")
+    assert answer["status"] == "partial" and answer["nearest"] == []
+    sections = answer["sections"]
     assert isinstance(sections, dict) and "repair" not in sections
     checks = sections["checks"]
     assert isinstance(checks, dict) and isinstance(checks["steps"], list)
@@ -868,7 +872,8 @@ async def test_history_uses_selected_vehicle_and_keeps_observations(
         and "Свист в передней части двигателя" in history[1]["description"]
     )
     assert not ml.calls and "draft_ticket" not in llm.tools[0]
-    assert _data(events, "answer")["refusal_reason"] is None
+    answer = _data(events, "answer")
+    assert answer["refusal_reason"] is None and answer["status"] == "partial"
 
 
 @pytest.mark.asyncio
@@ -893,7 +898,7 @@ async def test_short_fallback_uses_check_context_and_requires_matching_node(
         _make_agent(
             repo,
             pages,
-            UnavailableLLM(),
+            TemplateLLM(),
             search=search,
             policy=RefusalPolicy(min_bm25_score=5),
         ),
@@ -905,12 +910,14 @@ async def test_short_fallback_uses_check_context_and_requires_matching_node(
     assert "упрощённом режиме" in str(answer["sections"])
     if node_score == 6.0:
         assert answer["refusal_reason"] is None
+        assert answer["status"] == "answered" and answer["nearest"] == []
         assert relevant_source.chunk_id in str(answer["citations"])
     else:
         assert (
             answer["refusal_reason"] == "insufficient_data"
             and answer["citations"] == []
         )
+        assert answer["status"] == "not_found" and answer["nearest"]
     assert "зазор клапанов" not in str(answer["sections"])
 
 
@@ -960,7 +967,10 @@ async def test_c3_failure_is_grey_and_stops_even_if_model_calls_draft(
     assert _data(events, "verdict")["color"] == "grey"
     assert _data(events, "verdict")["status"] == "check_failed"
     assert _data(events, "verdict")["anomaly_type"] is None
-    assert "Повторите запись" in str(_data(events, "answer")["sections"])
+    answer = _data(events, "answer")
+    assert "Повторите запись" in str(answer["sections"])
+    assert answer["kind"] == "diagnostic" and answer["citations"] == []
+    assert answer["status"] == "answered" and answer["nearest"] == []
 
 
 @pytest.mark.asyncio
@@ -1094,6 +1104,7 @@ async def test_code_refuses_before_llm_or_search(
     )
     answer = _data(events, "answer")
     assert answer["refusal_reason"] == reason
+    assert answer["status"] == "refused" and answer["nearest"] == []
     assert not llm.messages and not search.calls
     if reason in {"unsupported_engine", "different_engine"}:
         assert not answer["citations"]
@@ -1138,9 +1149,11 @@ async def test_engine_guard_checks_published_norms(
     assert answer["refusal_reason"] == refusal
     if refusal is not None:
         assert answer["citations"] == []
+        assert answer["status"] == "refused" and answer["nearest"] == []
         assert not any(char.isdigit() for char in str(answer["sections"]))
     else:
         assert generated in str(answer["sections"])
+        assert answer["status"] == "answered" and answer["nearest"] == []
 
 
 @pytest.mark.asyncio
@@ -1154,6 +1167,7 @@ async def test_bearing_assembly_conditions_do_not_go_through_llm(
     )
     assert not llm.messages
     answer = _data(events, "answer")
+    assert answer["status"] == "conflict" and answer["nearest"] == []
     rows = answer["norms_conflict"]
     assert isinstance(rows, list)
     assert [
@@ -1186,6 +1200,7 @@ async def test_component_question_can_explain_inapplicability_with_a_source(
     )
     answer = _data(events, "answer")
     assert answer["refusal_reason"] is None
+    assert answer["status"] == "answered" and answer["nearest"] == []
     assert "газодинамический" in str(answer["sections"])
     assert isinstance(answer["citations"], list)
     assert {
@@ -1255,8 +1270,9 @@ async def test_model_cannot_override_session_or_pass_engine_argument(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("empty_search", [False, True])
 async def test_relevance_threshold_uses_raw_scores_only(
-    repo: JsonVehicleRepo, pages: IndexedManualPages
+    repo: JsonVehicleRepo, pages: IndexedManualPages, empty_search: bool
 ) -> None:
     available = pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")[1]
     policy = RefusalPolicy(min_bm25_score=5, min_cosine_similarity=0.7)
@@ -1277,14 +1293,37 @@ async def test_relevance_threshold_uses_raw_scores_only(
             refusal_reason="Недостаточно данных",
         ),
     )
-    search = FixtureSearch(
-        available.model_copy(update={"score": 123, "cosine_similarity": 0.2})
+    ranked = tuple(
+        available.model_copy(
+            update={
+                "chunk_id": f"fixture-{page}",
+                "pdf_pages": (page, page + 1),
+                "text": f"Выдержка {page}.\n" + available.text,
+                "score": 123,
+                "cosine_similarity": 0.2,
+            }
+        )
+        for page in (32, 17, 28, 10)
     )
+    foreign = available.model_copy(update={"engines": ("ЯМЗ-536",)})
+    search = FixtureSearch() if empty_search else FixtureSearch(foreign, *ranked)
     events = await _run(
         _make_agent(repo, pages, llm, search=search, policy=policy),
         "Какое давление масла?",
     )
-    assert _data(events, "answer")["refusal_reason"] == "low_relevance"
+    answer = _data(events, "answer")
+    assert answer["refusal_reason"] == "low_relevance"
+    assert answer["status"] == "not_found"
+    assert answer["nearest"] == [
+        {
+            "designation": item.designation,
+            "pdf_page": item.pdf_pages[0],
+            "doc_id": item.doc_id,
+            "excerpt": item.text[:160],
+        }
+        for item in (() if empty_search else ranked[:3])
+    ]
+    assert len(search.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -1328,7 +1367,9 @@ async def test_final_answer_removes_unverified_step_after_retry_within_six_round
     assert any(
         "999 кПа" in message and "unknown" in message for message in llm.tool_messages()
     )
-    assert _data(events, "answer")["sections"] == {
+    answer = _data(events, "answer")
+    assert answer["status"] == "partial" and answer["nearest"] == []
+    assert answer["sections"] == {
         "answer": "Норма 400–700 кПа.\n\nШаг с непроверенной величиной пропущен. "
         "Точное значение — по руководству, 236-3902150-Б РЭ, стр. 19."
     }

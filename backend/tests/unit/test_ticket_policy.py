@@ -127,7 +127,7 @@ def test_ticket_blocked_for_normal_and_failed_checks(
 
 @pytest.mark.parametrize(
     "test_case",
-    ["wrong_code", "fake_ref", "uncited_part", "partial_part", "number_as_part"],
+    ["wrong_code", "fake_ref", "uncited_part", "partial_part", "number_as_part", "word_as_part"],
 )
 def test_ticket_rejects_fields_without_support(
     request_payload: TicketRequest,
@@ -151,6 +151,10 @@ def test_ticket_rejects_fields_without_support(
             "Обозначение запчасти не найдено",
         ),
         "number_as_part": ({"spare_parts": ("12",)}, "Обозначение запчасти не найдено"),
+        "word_as_part": (
+            {"spare_parts": ("датчика",)},
+            "Обозначение запчасти не найдено",
+        ),
     }
     fields, error = overrides[test_case]
     vehicle = vehicles["T792HO98"]

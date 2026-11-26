@@ -491,7 +491,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         SQLiteAuthStore(database).append(_USER.login, "login", {})
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
         tables = {
             name
             for (name,) in conn.execute(
@@ -506,6 +506,8 @@ def test_upgrade_from_auth_v2_preserves_audit(
         "diagnosis_snapshots",
         "ticket_drafts",
         "tickets",
+        "fleet_prices",
+        "question_quota",
     }
     (audit,) = SQLiteMechanicStore(database).list_audit(limit=1)
     assert (audit.login, audit.event, audit.details) == (_USER.login, "login", {})

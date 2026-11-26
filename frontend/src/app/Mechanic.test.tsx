@@ -8,6 +8,7 @@ import type { TicketConfirmation, TicketDraft, TicketSummary } from '../domain/t
 import type { VehicleCheck, VehicleDetail } from '../domain/vehicle'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
 import { App } from './App'
+import { marketOffersFixture, pricedOffer } from './costsFixtures'
 import { fleetFixture, priorityVehicle } from './fleetFixtures'
 
 // jsdom не реализует открытие HTML-диалога в верхнем слое.
@@ -111,6 +112,12 @@ function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO
       trend: { points: vehicle.sessions, threshold: 0.5, grey_zone: [0.3, 0.5], observation: '' },
     }),
     getFleet: vi.fn(),
+    getCosts: vi.fn(),
+    setFleetPrice: vi.fn(),
+    deleteFleetPrice: vi.fn(),
+    getPartOffers: vi.fn(),
+    acceptPartOffer: vi.fn(),
+    getNmckCsv: vi.fn(),
     listAudit: vi.fn(),
     getChatMessages: vi.fn().mockResolvedValue([]),
     getPdfPage: vi.fn(),
@@ -289,6 +296,17 @@ test.each([
   openPage({ chat })
   await ask('Что показала проверка?')
   expect((await screen.findByRole('alert')).textContent).toBe(message)
+})
+
+test('чат показывает detail при исчерпании дневного лимита', async () => {
+  const detail = 'Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику.'
+  const fetcher = vi.fn(async () => Response.json({ detail }, { status: 429, headers: { 'Retry-After': '120' } }))
+  openPage({ chat: createMechanicApi(fetcher).chat })
+
+  await ask('Что показала проверка?')
+
+  expect((await screen.findByRole('alert')).textContent).toBe(detail)
+  expect(fetcher).toHaveBeenCalledOnce()
 })
 
 test.each([
@@ -693,6 +711,106 @@ test('при открытии показывает сохранённые отв
   expect(screen.queryByText('Где найти проверку?')).toBeNull()
 })
 
+const nearestFragment = {
+  designation: citation.designation,
+  pdf_page: citation.pdf_page,
+  doc_id: citation.doc_id,
+  excerpt: 'Порядок проверки давления масла на прогретом двигателе.',
+}
+const nearestHeading = 'Ближайшее, что есть в руководстве'
+
+test.each(['поток', 'история'])('показывает бейдж с пояснением и ближайшие разделы (%s)', async (source) => {
+  const answer: AgentAnswer = {
+    kind: 'direct',
+    sections: { answer: 'Точная операция в руководстве не описана.' },
+    citations: [],
+    refusal_reason: 'low_relevance',
+    status: 'not_found',
+    nearest: [
+      nearestFragment,
+      { ...nearestFragment, pdf_page: 287, excerpt: 'Условия проверки.' },
+      { ...nearestFragment, pdf_page: 288, excerpt: 'Порядок осмотра.' },
+      { ...nearestFragment, pdf_page: 289, excerpt: 'Дополнительный раздел.' },
+    ],
+  }
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:nearest-page')
+    static revokeObjectURL = vi.fn()
+  })
+  const fetcher = vi.fn(async (path: RequestInfo | URL) => {
+    if (path === '/api/chat') return new Response(
+      `event: answer\ndata: ${JSON.stringify(answer)}\n\nevent: done\ndata: ${JSON.stringify(done.data)}\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+    if (String(path).startsWith('/api/pages/')) return new Response('png', { headers: { 'Content-Type': 'image/png' } })
+    return Response.json(source === 'история' ? [
+      { role: 'agent', text: answer.sections.answer, answer, created_at: latest.checked_at },
+    ] : [])
+  })
+  const { chat, getChatMessages, getPdfPage } = createMechanicApi(fetcher)
+  openPage({ chat, getChatMessages, getPdfPage })
+  if (source === 'поток') await ask('Есть ли такая операция в руководстве?')
+
+  const badge = await screen.findByRole('button', { name: 'В руководстве нет ответа' })
+  const hint = screen.getByText<HTMLParagraphElement>('В руководствах этой машины ответа не нашлось. Ниже — ближайшие разделы.')
+  expect(hint.hidden).toBe(true)
+  fireEvent.click(badge)
+  expect(badge.getAttribute('aria-expanded')).toBe('true')
+  expect(hint.hidden).toBe(false)
+  fireEvent.click(badge)
+  expect(hint.hidden).toBe(true)
+
+  const nearest = screen.getByRole('heading', { name: nearestHeading }).parentElement!
+  expect(within(nearest).getByText('Это не ответ на вопрос, а близкие разделы')).toBeTruthy()
+  expect(within(nearest).getByText(nearestFragment.excerpt)).toBeTruthy()
+  const chips = within(nearest).getAllByRole('button')
+  expect(chips.map((chip) => chip.textContent)).toEqual([citationLabel, '236.01.01 РК, стр. 287', '236.01.01 РК, стр. 288'])
+
+  fireEvent.click(chips[0])
+  const dialog = await screen.findByRole('dialog', { name: citationLabel })
+  expect(await within(dialog).findByRole('img', { name: `Страница руководства ${citationLabel}` })).toBeTruthy()
+  fireEvent.click(within(dialog).getByRole('button', { name: `Текст фрагмента · ${citationLabel}` }))
+  expect(within(dialog).getByText(nearestFragment.excerpt).tagName).toBe('MARK')
+  expect(fetcher).toHaveBeenCalledWith(
+    `/api/pages/yamz236_rk/286.png?${new URLSearchParams({ highlight: nearestFragment.excerpt })}`,
+    expect.anything(),
+  )
+})
+
+test('подтверждённый ответ показывает бейдж без блока ближайших разделов', async () => {
+  openPage({ chat: chatEvents({ event: 'answer', data: { ...directAnswer, status: 'answered', nearest: [nearestFragment] } }) })
+  await ask('Где найти проверку?')
+  expect(await screen.findByRole('button', { name: 'Подтверждено руководством' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: nearestHeading })).toBeNull()
+  expect(screen.queryByText(nearestFragment.excerpt)).toBeNull()
+})
+
+test('ответ о непригодной записи без цитат показывает бейдж по данным проверки', async () => {
+  openPage({ chat: chatEvents({ event: 'answer', data: {
+    kind: 'diagnostic', status: 'answered', sections: { answer: 'Повторите запись.' },
+    citations: [], refusal_reason: null,
+  } }) })
+  await diagnose()
+  const badge = await screen.findByRole('button', { name: 'По данным проверки' })
+  expect(badge.classList.contains('verdict-grey')).toBe(true)
+  expect(screen.queryByRole('button', { name: 'Подтверждено руководством' })).toBeNull()
+  fireEvent.click(badge)
+  const hint = screen.getByText<HTMLParagraphElement>('Ответ основан на результате проверки, ссылок на руководство в нём нет.')
+  expect(hint.hidden).toBe(false)
+})
+
+test('пояснение not_found учитывает пустой список ближайших разделов', async () => {
+  openPage({ chat: chatEvents({ event: 'answer', data: {
+    ...directAnswer, status: 'not_found', nearest: [], citations: [], refusal_reason: 'low_relevance',
+  } }) })
+  await ask('Есть ли такая операция в руководстве?')
+
+  fireEvent.click(await screen.findByRole('button', { name: 'В руководстве нет ответа' }))
+  const hint = screen.getByText<HTMLParagraphElement>('В руководствах этой машины ответа не нашлось.')
+  expect(hint.hidden).toBe(false)
+  expect(screen.queryByRole('heading', { name: nearestHeading })).toBeNull()
+})
+
 test('чип открывает PNG с фрагментом для подсветки и кнопками масштаба', async () => {
   const imageUrl = 'blob:page-286'
   const revoke = vi.fn()
@@ -707,6 +825,7 @@ test('чип открывает PNG с фрагментом для подсве�
   const dialog = await screen.findByRole('dialog', { name: citationLabel })
   const image = await within(dialog).findByRole('img', { name: `Страница руководства ${citationLabel}` })
   expect(image.getAttribute('src')).toBe(imageUrl)
+  expect(within(dialog).queryByRole('button', { name: /Текст фрагмента/ })).toBeNull()
   const [requestedUrl, options] = fetcher.mock.calls[0]
   const requested = new URL(requestedUrl, 'http://localhost')
   expect(requested.pathname).toBe('/api/pages/yamz236_rk/286.png')
@@ -720,6 +839,87 @@ test('чип открывает PNG с фрагментом для подсве�
   expect(revoke).toHaveBeenCalledWith(imageUrl)
 })
 
+test('дословная выдержка из источника подписана исходной страницей и после перелистывания', async () => {
+  const excerpt = 'Давление масла проверяют на прогретом двигателе.'
+  const getPdfPage = vi.fn().mockResolvedValue({ image: new Blob(), highlightStatus: 'none' })
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:source-page')
+    static revokeObjectURL = vi.fn()
+  })
+  openPage({
+    chat: chatEvents({ event: 'answer', data: {
+      ...directAnswer, citations: [{ ...citation, excerpt }, { ...citation, chunk_id: '2' }],
+    } }),
+    getPdfPage,
+  })
+  await diagnose()
+  fireEvent.click(await screen.findByRole('button', { name: citationLabel }))
+  const dialog = within(await screen.findByRole('dialog', { name: citationLabel }))
+  fireEvent.click(dialog.getByRole('button', { name: `Текст фрагмента · ${citationLabel}` }))
+  expect(dialog.getByText(excerpt).tagName).toBe('MARK')
+  expect(getPdfPage).toHaveBeenNthCalledWith(1, expect.objectContaining({ highlight: excerpt }), expect.any(AbortSignal))
+
+  fireEvent.click(dialog.getByRole('button', { name: 'стр. 287 ›' }))
+  expect(await dialog.findByRole('img', { name: 'Страница руководства 236.01.01 РК, стр. 287' })).toBeTruthy()
+  expect(dialog.queryByText(excerpt)).toBeNull()
+  fireEvent.click(dialog.getByRole('button', { name: 'Текст фрагмента · 236.01.01 РК, выдержка со стр. 286' }))
+  expect(dialog.getByText(excerpt).tagName).toBe('MARK')
+  expect(getPdfPage).toHaveBeenNthCalledWith(2, expect.objectContaining({ highlight: undefined }), expect.any(AbortSignal))
+})
+
+test.each([404, 422])('листит PDF кнопками и свайпом, показывает плашку и границу (%s)', async (status) => {
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:page')
+    static revokeObjectURL = vi.fn()
+  })
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const path = input instanceof Request ? input.url : String(input)
+    if (path.endsWith('/3.png')) return Response.json({}, { status })
+    return new Response('png', { headers: { 'X-Highlight': path.includes('?') ? 'not_found' : 'none' } })
+  })
+  openPage({
+    chat: chatEvents({ event: 'answer', data: { ...directAnswer, citations: [{ ...citation, pdf_page: 1 }] } }),
+    getPdfPage: createMechanicApi(fetcher).getPdfPage,
+  })
+  await diagnose()
+  const firstLabel = '236.01.01 РК, стр. 1'
+  fireEvent.click(await screen.findByRole('button', { name: firstLabel }))
+  const dialog = await screen.findByRole('dialog', { name: firstLabel })
+  const view = within(dialog)
+  const notice = 'Фраза для подсветки на этой странице не найдена.'
+  expect(await view.findByText(notice)).toBeTruthy()
+  expect(view.queryByRole('button', { name: '‹ стр. 0' })).toBeNull()
+  expect(view.queryByRole('button', { name: /Текст фрагмента/ })).toBeNull()
+  expect(view.queryByText('Проверка давления масла')).toBeNull()
+
+  function swipe(element: HTMLElement, dx: number, dy: number) {
+    fireEvent.touchStart(element, { touches: [{ clientX: 160, clientY: 120 }] })
+    fireEvent.touchEnd(element, { changedTouches: [{ clientX: 160 + dx, clientY: 120 + dy }] })
+  }
+
+  fireEvent.click(view.getByRole('button', { name: 'стр. 2 ›' }))
+  const secondLabel = 'Страница руководства 236.01.01 РК, стр. 2'
+  swipe(await view.findByRole('img', { name: secondLabel }), 90, 5)
+  expect(await view.findByText(notice)).toBeTruthy()
+  swipe(view.getByRole('img', { name: `Страница руководства ${firstLabel}` }), -90, 5)
+  expect(await view.findByRole('img', { name: secondLabel })).toBeTruthy()
+  expect(view.queryByText(notice)).toBeNull()
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+    `/api/pages/yamz236_rk/1.png?${new URLSearchParams({ highlight: 'Проверка давления масла' })}`,
+    '/api/pages/yamz236_rk/2.png',
+    `/api/pages/yamz236_rk/1.png?${new URLSearchParams({ highlight: 'Проверка давления масла' })}`,
+    '/api/pages/yamz236_rk/2.png',
+  ])
+
+  fireEvent.click(view.getByRole('button', { name: 'стр. 3 ›' }))
+  expect((await view.findByRole('alert')).textContent).toBe('Страница вне документа')
+  expect(view.queryByRole('button', { name: 'стр. 4 ›' })).toBeNull()
+  fireEvent.click(view.getByRole('button', { name: '‹ стр. 2' }))
+  await view.findByRole('img', { name: secondLabel })
+  swipe(view.getByRole('heading'), 5, 90)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 test('у каждого структурированного шага своя страница и дословная подсвеченная выдержка', async () => {
   const second = { ...citation, doc_id: 'manual-second', designation: 'Второе руководство', pdf_page: 19, chunk_id: '2' }
   const excerpts = ['Давление масла проверяют на прогретом двигателе.', 'Фильтр заменяют после осмотра.']
@@ -730,7 +930,7 @@ test('у каждого структурированного шага своя �
   })
   openPage({
     chat: chatEvents({ event: 'answer', data: {
-      kind: 'diagnostic', refusal_reason: null, citations: [citation, second],
+      kind: 'diagnostic', status: 'answered', refusal_reason: null, citations: [],
       sections: {
         checks: { steps: [
           { text: 'Измерьте давление.', citations: [{ ...citation, excerpt: excerpts[0] }] },
@@ -742,6 +942,7 @@ test('у каждого структурированного шага своя �
     getPdfPage: createMechanicApi(fetcher).getPdfPage,
   })
   await diagnose()
+  expect(await screen.findByRole('button', { name: 'Подтверждено руководством' })).toBeTruthy()
   const checks = (await screen.findByRole('heading', { name: 'Проверки' })).parentElement!
   const [firstStep, secondStep] = Array.from(checks.querySelectorAll('ol > li'))
   expect(screen.getByText('Замените засорившийся фильтр.')).toBeTruthy()
@@ -753,6 +954,7 @@ test('у каждого структурированного шага своя �
     fireEvent.click(chips[0])
     const dialog = await screen.findByRole('dialog', { name: label })
     expect(await within(dialog).findByRole('img', { name: `Страница руководства ${label}` })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: `Текст фрагмента · ${label}` }))
     expect(within(dialog).getByText(excerpts[index]).tagName).toBe('MARK')
     expect(fetcher).toHaveBeenNthCalledWith(index + 1,
       `/api/pages/${source.doc_id}/${source.pdf_page}.png?${new URLSearchParams({ highlight: excerpts[index] })}`,
@@ -762,15 +964,43 @@ test('у каждого структурированного шага своя �
   }
 })
 
-test('раскладывает расхождение нормативов по документу, странице и условию', async () => {
-  openPage({ chat: chatEvents({ event: 'answer', data: {
-    ...directAnswer, norms_conflict: [
+test.each(['поток', 'история'])('показывает текст и одну таблицу расхождения нормативов (%s)', async (source) => {
+  const introduction = 'В руководствах приведены разные значения.'
+  const recommendation = 'Перед работой согласуйте с главным механиком.'
+  const text = [
+    introduction,
+    '',
+    '| Значение | Документ | Страница PDF | Условие |',
+    '| --- | --- | --- | --- |',
+    '| 421–461 кПа | Руководство А | 19 | Прогретый двигатель |',
+    '| 500 кПа | Руководство Б | 286 | На стенде |',
+    '',
+    recommendation,
+  ].join('\n')
+  const answer: AgentAnswer = {
+    ...directAnswer,
+    status: 'conflict',
+    sections: { answer: text },
+    norms_conflict: [
       { value: '421–461', unit: 'кПа', designation: 'Руководство А', pdf_page: 19, condition: 'Прогретый двигатель' },
       { value: '500', unit: 'кПа', designation: 'Руководство Б', pdf_page: 286, condition: 'На стенде' },
     ],
-  } }) })
-  await diagnose()
+  }
+  if (source === 'поток') {
+    openPage({ chat: chatEvents({ event: 'answer', data: answer }) })
+    await ask('Момент затяжки крышек коренных подшипников?')
+  } else {
+    openPage({ getChatMessages: vi.fn().mockResolvedValue([
+      { role: 'agent', text, answer, created_at: latest.checked_at },
+    ]) })
+  }
+
   const table = await screen.findByRole('table', { name: 'Расхождение нормативов' })
+  const message = screen.getByRole('article', { name: 'Агент' })
+  expect(within(message).getByText(introduction)).toBeTruthy()
+  expect(within(message).getByText(recommendation)).toBeTruthy()
+  expect(within(message).getAllByRole('table')).toEqual([table])
+  expect(message.textContent).not.toContain('|')
   expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
     'Значение', 'Документ', 'Страница', 'Условие',
   ])
@@ -841,6 +1071,12 @@ test('ошибка SSE остаётся в ленте после следующ�
   expect(within(chat).getByText('Найдите руководство')).toBeTruthy()
 })
 
+const partReference = { manual: '236.01.01 РК', doc_id: 'yamz236_rk', pdf_page: 231 }
+const filter = {
+  designation: '236-1012010-А3', name: 'Масляный фильтр', qty: 2,
+  doc_id: partReference.doc_id, pdf_page: partReference.pdf_page, from_kit: true, selected: true, condition: null,
+}
+const filterPageLabel = `${partReference.manual}, стр. ${partReference.pdf_page}`
 const draft: TicketDraft = {
   draft_id: 'draft-1',
   revision: 1,
@@ -848,7 +1084,8 @@ const draft: TicketDraft = {
   recommended_urgency: 'high',
   urgency: 'high',
   urgency_reason: 'Низкое давление масла может повредить двигатель.',
-  references_ui: [{ manual: citation.designation, pdf_page: citation.pdf_page, doc_id: 'manual-from-api' }],
+  references_ui: [{ manual: citation.designation, pdf_page: citation.pdf_page, doc_id: 'manual-from-api' }, partReference],
+  parts_ui: [filter],
   payload: {
     vehicle_id: vehicle.vehicle_id,
     session_id: latest.session_id,
@@ -856,8 +1093,8 @@ const draft: TicketDraft = {
     conclusion: 'Выявлено низкое давление масла.',
     urgency: 'high',
     operations: ['Проверьте давление.', 'Осмотрите фильтр.'],
-    spare_parts: ['236-1012005'],
-    references: [{ manual: citation.designation, pdf_page: citation.pdf_page }],
+    spare_parts: [filter.designation],
+    references: [{ manual: citation.designation, pdf_page: citation.pdf_page }, { manual: partReference.manual, pdf_page: partReference.pdf_page }],
   },
 }
 
@@ -870,7 +1107,11 @@ const storedTicket: TicketSummary = {
 }
 const confirmLabel = 'Подтвердить и отправить в ТОиР'
 
-test.each(['unknown', 'created'] as const)('восстанавливает осмотр, вердикт и карточку %s после открытия и перезагрузки', async (state) => {
+test.each([
+  ['unknown', 'Результат отправки неизвестен, проверьте в ТОиР'],
+  ['created', 'Заявка TKT-0001 создана'],
+  ['sending', 'Отправляю заявку в ТОиР…'],
+] as const)('восстанавливает осмотр, вердикт и карточку %s после открытия и перезагрузки', async (state, status) => {
   const sessionId = 'S-0042'
   const path = `/mechanic/${vehicle.vehicle_id}?session_id=${sessionId}`
   const snapshot: SessionState = {
@@ -890,9 +1131,10 @@ test.each(['unknown', 'created'] as const)('восстанавливает ос�
     expect(screen.getByRole('heading', { name: 'Предварительно: модель не уверена' })).toBeTruthy()
     expect(screen.getByText('Дефект подтверждён осмотром.')).toBeTruthy()
     expect(screen.getByText(/В результатах диагностики обнаружена посторонняя команда/)).toBeTruthy()
-    expect(within(card).getByText(state === 'created'
-      ? 'Заявка TKT-0001 создана'
-      : 'Результат отправки неизвестен, проверьте в ТОиР')).toBeTruthy()
+    expect(within(card).getByText(status)).toBeTruthy()
+    const part = within(card).getByRole<HTMLInputElement>('checkbox', { name: new RegExp(filter.designation) })
+    expect(part.checked).toBe(true)
+    expect(part.disabled).toBe(true)
     for (const name of [ticketLabel, inspectionLabel, confirmLabel]) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
@@ -947,6 +1189,22 @@ async function reviewTicket(overrides: Partial<MechanicApi> = {}, ticket = draft
   return { api, card: await screen.findByRole('region', { name: 'Карточка заявки' }) }
 }
 
+test('механик ищет предложения по детали заявки без действия принятия цены', async () => {
+  const fetcher = vi.fn(async () => Response.json(marketOffersFixture(filter.designation)))
+  const { api, card } = await reviewTicket({ getPartOffers: createMechanicApi(fetcher).getPartOffers })
+  expect(fetcher).not.toHaveBeenCalled()
+  const part = within(within(card).getByRole('checkbox', { name: new RegExp(filter.designation) }).closest('li')!)
+  fireEvent.click(part.getByRole('button', { name: 'Где купить' }))
+  expect(await part.findByText(pricedOffer.title)).toBeTruthy()
+  expect(part.getAllByRole('link', { name: 'Открыть у продавца' })).toHaveLength(2)
+  expect(part.getByText(/Найдено в интернете, не проверено/)).toBeTruthy()
+  expect(part.queryByRole('button', { name: 'Принять как цену парка' })).toBeNull()
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(`/api/parts/${encodeURIComponent(filter.designation)}/offers`,
+    { credentials: 'include', signal: expect.any(AbortSignal) })
+  expect(api.acceptPartOffer).not.toHaveBeenCalled()
+  expect(api.updateTicketDraft).not.toHaveBeenCalled()
+})
+
 test('показывает черновик в чате и открывает указанную в нём страницу руководства', async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ detail: 'PDF не загружен.' }, { status: 404 }))
   const { api, card } = await reviewTicket({ getPdfPage: createMechanicApi(fetcher).getPdfPage })
@@ -954,7 +1212,7 @@ test('показывает черновик в чате и открывает у
   expect(api.chat).toHaveBeenLastCalledWith({
     vehicle_id: vehicle.vehicle_id, session_id: latest.session_id, message: ticketLabel, draft_requested: true,
   }, expect.any(AbortSignal))
-  for (const text of [vehicle.vehicle_id, latest.session_id, 'F02 · Низкое давление масла', draft.payload.conclusion, '236-1012005']) {
+  for (const text of [vehicle.vehicle_id, latest.session_id, 'F02 · Низкое давление масла', draft.payload.conclusion, filter.designation]) {
     expect(within(card).getByText(text)).toBeTruthy()
   }
   expect(within(card).getByText(/Низкое давление масла может повредить двигатель/)).toBeTruthy()
@@ -964,6 +1222,107 @@ test('показывает черновик в чате и открывает у
   const dialog = await screen.findByRole('dialog', { name: citationLabel })
   await within(dialog).findByRole('alert')
   expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/pages/manual-from-api/286.png', expect.anything())
+})
+
+test('показывает условие установки и отправляет PATCH при выборе детали без предвыбора', async () => {
+  const part = {
+    ...filter, designation: '2381.1701040', name: 'Крышка КПП',
+    selected: false, condition: 'Для модернизированной коробки передач',
+  }
+  const ticket = { ...draft, parts_ui: [filter, part] }
+  const fetcher = vi.fn().mockResolvedValue(Response.json({
+    ...ticket, revision: 2, parts_ui: [filter, { ...part, selected: true }],
+    payload: { ...ticket.payload, spare_parts: [filter.designation, part.designation] },
+  }))
+  const { card } = await reviewTicket({ updateTicketDraft: createMechanicApi(fetcher).updateTicketDraft }, ticket)
+  const parts = within(within(card).getByRole('region', { name: 'Запчасти по руководству' }))
+  const check = parts.getByRole<HTMLInputElement>('checkbox', { name: /Крышка КПП/ })
+  expect(parts.getByText('Отметьте детали, подходящие к исполнению узла на этой машине')).toBeTruthy()
+  expect(within(check.closest('li')!).getByText('Условие: Для модернизированной коробки передач')).toBeTruthy()
+  expect(check.checked).toBe(false)
+  expect(parts.getByRole<HTMLInputElement>('checkbox', { name: /Масляный фильтр/ }).checked).toBe(true)
+  await waitFor(() => expect(check.disabled).toBe(false))
+
+  fireEvent.click(check)
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/tickets/drafts/draft-1', expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ revision: 1, spare_parts: [filter.designation, part.designation] }),
+  }))
+  await waitFor(() => expect(check.disabled).toBe(false))
+  expect(check.checked).toBe(true)
+})
+
+test('сохраняет снятие и возврат детали через PATCH с актуальной ревизией', async () => {
+  let finishUpdate!: (result: Response) => void
+  const updating = new Promise<Response>((resolve) => { finishUpdate = resolve })
+  const fetcher = vi.fn().mockReturnValueOnce(updating).mockResolvedValueOnce(Response.json({ ...draft, revision: 3 }))
+  const getPdfPage = vi.fn().mockRejectedValue(new ApiError(404, 'PDF не загружен.'))
+  const { card, api } = await reviewTicket({ updateTicketDraft: createMechanicApi(fetcher).updateTicketDraft, getPdfPage })
+  const parts = within(within(card).getByRole('region', { name: 'Запчасти по руководству' }))
+  const check = parts.getByRole<HTMLInputElement>('checkbox', { name: new RegExp(filter.designation) })
+  const send = within(card).getByRole<HTMLButtonElement>('button', { name: confirmLabel })
+  const sources = within(within(card).getByRole('list', { name: 'Источники заявки' }))
+  expect(parts.getByText(filter.name)).toBeTruthy()
+  expect(parts.getByText('× 2')).toBeTruthy()
+  expect(parts.getByText('по руководству для этого кода')).toBeTruthy()
+  expect(parts.getByText('Снимите лишние детали до подтверждения заявки. В ТОиР уйдут только отмеченные обозначения.')).toBeTruthy()
+  expect(check.checked).toBe(true)
+  await waitFor(() => expect(check.disabled).toBe(false))
+
+  fireEvent.click(check)
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/tickets/drafts/draft-1', expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ revision: 1, spare_parts: [] }),
+  }))
+  expect(check.checked).toBe(false)
+  expect(check.disabled).toBe(true)
+  expect(send.disabled).toBe(true)
+  expect(within(card).getByRole<HTMLSelectElement>('combobox', { name: 'Срочность' }).disabled).toBe(true)
+  fireEvent.click(send)
+  expect(api.confirmTicketDraft).not.toHaveBeenCalled()
+  finishUpdate(Response.json({
+    ...draft, revision: 2, parts_ui: [{ ...filter, selected: false }], references_ui: draft.references_ui.slice(0, 1),
+    payload: { ...draft.payload, spare_parts: [], references: draft.payload.references.slice(0, 1) },
+  }))
+
+  await waitFor(() => expect(check.disabled).toBe(false))
+  expect(check.checked).toBe(false)
+  expect(sources.queryByRole('button', { name: filterPageLabel })).toBeNull()
+  fireEvent.click(parts.getByRole('button', { name: filterPageLabel }))
+  const dialog = await screen.findByRole('dialog', { name: filterPageLabel })
+  await within(dialog).findByRole('alert')
+  expect(within(dialog).queryByRole('button', { name: /Текст фрагмента/ })).toBeNull()
+  expect(getPdfPage).toHaveBeenCalledExactlyOnceWith({
+    citation: { doc_id: filter.doc_id, pdf_page: filter.pdf_page, designation: partReference.manual },
+    highlight: filter.designation,
+  }, expect.any(AbortSignal))
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Закрыть' }))
+
+  fireEvent.click(check)
+  expect(fetcher).toHaveBeenNthCalledWith(2, '/api/tickets/drafts/draft-1', expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ revision: 2, spare_parts: [filter.designation] }),
+  }))
+  await waitFor(() => expect(check.disabled).toBe(false))
+  expect(check.checked).toBe(true)
+  expect(sources.getByRole('button', { name: filterPageLabel })).toBeTruthy()
+})
+
+test.each([
+  [409, 'Черновик заявки изменился или уже подтверждён. Обновите страницу.'],
+  [422, 'В черновике нет одной из выбранных деталей. Обновите страницу.'],
+])('при ошибке PATCH %s показывает сообщение и возвращает галочку', async (status, message) => {
+  let finishUpdate!: (result: Response) => void
+  const fetcher = vi.fn().mockReturnValue(new Promise<Response>((resolve) => { finishUpdate = resolve }))
+  const { card } = await reviewTicket({ updateTicketDraft: createMechanicApi(fetcher).updateTicketDraft })
+  const check = within(card).getByRole<HTMLInputElement>('checkbox', { name: new RegExp(filter.designation) })
+  await waitFor(() => expect(check.disabled).toBe(false))
+  fireEvent.click(check)
+  expect(check.checked).toBe(false)
+  expect(check.disabled).toBe(true)
+
+  finishUpdate(Response.json({ detail: [] }, { status }))
+  expect((await within(card).findByRole('alert')).textContent).toBe(message)
+  expect(check.checked).toBe(true)
+  expect(check.disabled).toBe(false)
+  expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
 test('двойной клик отправляет одну заявку и показывает её номер в чате и истории', async () => {
@@ -1016,7 +1375,7 @@ test('смена срочности сохраняет новую ревизию
   const fetcher = vi.fn().mockReturnValueOnce(updating).mockResolvedValueOnce(Response.json({ ...created, revision: 2 }))
   const api = createMechanicApi(fetcher)
   const { card } = await reviewTicket({ updateTicketDraft: api.updateTicketDraft, confirmTicketDraft: api.confirmTicketDraft }, {
-    ...draft, payload: { ...draft.payload, spare_parts: [] },
+    ...draft, parts_ui: [], payload: { ...draft.payload, spare_parts: [] },
   })
 
   const urgency = within(card).getByRole<HTMLSelectElement>('combobox', { name: 'Срочность' })
@@ -1029,7 +1388,7 @@ test('смена срочности сохраняет новую ревизию
   }))
   expect(send.disabled).toBe(true)
   fireEvent.click(send)
-  finishUpdate(Response.json({ ...draft, revision: 2, urgency: 'medium', payload: { ...draft.payload, urgency: 'medium', spare_parts: [] } }))
+  finishUpdate(Response.json({ ...draft, revision: 2, urgency: 'medium', parts_ui: [], payload: { ...draft.payload, urgency: 'medium', spare_parts: [] } }))
 
   await within(card).findByText('Срочность изменена. Проверьте и подтвердите заявку.')
   expect(urgency.value).toBe('medium')
@@ -1048,13 +1407,16 @@ test('после failed показывает ошибку и требует по
     .mockResolvedValueOnce({ ...created, revision: 2 })
   const updateTicketDraft = vi.fn().mockResolvedValue({ ...draft, revision: 2 })
   const { card } = await reviewTicket({ confirmTicketDraft, updateTicketDraft })
+  const part = within(card).getByRole<HTMLInputElement>('checkbox', { name: new RegExp(filter.designation) })
   fireEvent.click(within(card).getByRole('button', { name: confirmLabel }))
   expect((await within(card).findByRole('alert')).textContent).toBe('ТОиР временно недоступен.')
   expect(within(card).queryByRole('button', { name: confirmLabel })).toBeNull()
+  expect(part.disabled).toBe(true)
 
   fireEvent.click(within(card).getByRole('button', { name: 'Подготовить к повторной отправке' }))
   expect(updateTicketDraft).toHaveBeenCalledExactlyOnceWith('draft-1', { revision: 1, urgency_override: null })
   const send = await within(card).findByRole('button', { name: confirmLabel })
+  expect(part.disabled).toBe(false)
   expect(confirmTicketDraft).toHaveBeenCalledTimes(1)
   fireEvent.click(send)
   expect(confirmTicketDraft).toHaveBeenNthCalledWith(2, 'draft-1', { revision: 2 })

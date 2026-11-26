@@ -107,9 +107,10 @@ def test_login_rate_limit_per_ip_and_window(
 @pytest.mark.parametrize(("scheme", "secure"), [("http", False), ("https", True)])
 def test_cookie_session_and_logout(config: Settings, scheme: str, secure: bool) -> None:
     with TestClient(build_app(config), base_url=f"{scheme}://testserver") as client:
+        same_site = {"Origin": f"{scheme}://testserver", "Sec-Fetch-Site": "same-origin"}
         assert client.get("/api/auth/me").status_code == 401
 
-        response = client.post("/api/auth/login", json=_credentials(config))
+        response = client.post("/api/auth/login", json=_credentials(config), headers=same_site)
         assert response.status_code == 200
         assert response.json() == {
             "login": config.mechanic_login,
@@ -117,11 +118,11 @@ def test_cookie_session_and_logout(config: Settings, scheme: str, secure: bool) 
             "consent_granted": False,
         }
         attributes = response.headers["Set-Cookie"].lower().split("; ")[1:]
-        assert {"httponly", "samesite=lax", "max-age=43200", "path=/"} <= set(
+        assert {"httponly", "samesite=strict", "max-age=43200", "path=/"} <= set(
             attributes
         )
         assert ("secure" in attributes) is secure
-        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["Cache-Control"] == "private, no-store"
         assert client.get("/api/auth/me").json() == response.json()
 
         token = client.cookies.get(SESSION_COOKIE)
@@ -132,9 +133,10 @@ def test_cookie_session_and_logout(config: Settings, scheme: str, secure: bool) 
         assert claims["sub"] == config.mechanic_login
         assert claims["exp"] - claims["iat"] == SESSION_TTL_SECONDS
 
-        logout = client.post("/api/auth/logout")
+        logout = client.post("/api/auth/logout", headers=same_site)
         assert logout.status_code == 204
         assert "Max-Age=0" in logout.headers["Set-Cookie"]
+        assert "SameSite=strict" in logout.headers["Set-Cookie"]
         assert client.get("/api/auth/me").status_code == 401
         assert client.post("/api/auth/logout").status_code == 204
 
@@ -242,7 +244,7 @@ def test_seed_keeps_only_password_hashes_and_preserves_rows_on_restart(
     user_rows_sql = "SELECT role, password_hash FROM users ORDER BY role"
     with TestClient(build_app(config)), database.connect() as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
         assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
         columns = conn.execute("PRAGMA table_info(users)").fetchall()
         assert {column[1] for column in columns} == {
@@ -348,7 +350,7 @@ def test_concurrent_database_initialization(config: Settings) -> None:
             startup.result()
 
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
 
 
 def test_seed_rolls_back_if_roles_share_login(config: Settings) -> None:

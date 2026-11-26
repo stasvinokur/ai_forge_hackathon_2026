@@ -20,6 +20,12 @@ function openPage(path: string, user: SessionUser | null, overrides: Partial<Mec
     getSessionState: vi.fn(),
     getVehicleHistory: vi.fn(),
     getFleet: vi.fn().mockResolvedValue({ counts: { normal: 0, attention: 0, quarantine: 0, in_repair: 0 }, vehicles: [] }),
+    getCosts: vi.fn().mockRejectedValue(new Error('Затраты недоступны')),
+    setFleetPrice: vi.fn(),
+    deleteFleetPrice: vi.fn(),
+    getPartOffers: vi.fn(),
+    acceptPartOffer: vi.fn(),
+    getNmckCsv: vi.fn(),
     listAudit: vi.fn().mockResolvedValue([]),
     chat: vi.fn(),
     getChatMessages: vi.fn().mockResolvedValue([]),
@@ -43,6 +49,7 @@ test.each([
   ['/fleet', mechanic, '/mechanic', 'Рабочее место механика'],
   ['/fleet/O263CH47', mechanic, '/mechanic', 'Рабочее место механика'],
   ['/fleet/audit', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/fleet/costs', mechanic, '/mechanic', 'Рабочее место механика'],
   ['/mechanic', chief, '/fleet', 'Парк техники'],
   ['/', chief, '/fleet', 'Парк техники'],
   ['/consent', mechanic, '/mechanic', 'Рабочее место механика'],
@@ -56,6 +63,7 @@ test.each([
   expect(window.location.pathname).toBe(destination)
   if (user?.role === 'mechanic') {
     expect(api.getFleet).not.toHaveBeenCalled()
+    expect(api.getCosts).not.toHaveBeenCalled()
     expect(api.getVehicleHistory).not.toHaveBeenCalled()
     expect(api.listAudit).not.toHaveBeenCalled()
   }

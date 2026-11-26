@@ -28,6 +28,8 @@ test('сводка показывает счётчики исходного па
   expect(links).toHaveLength(50)
   expect(links.slice(0, 2).map((link) => link.textContent)).toEqual(['O263CH47', 'A100AA98'])
   expect(list.getAllByRole('listitem')[0].textContent).toContain(priorityVehicle.reason)
+  expect(within(list.getAllByRole('listitem')[0]).getByText('отказ: двигатель ≈ 764 тыс. ₽')).toBeTruthy()
+  expect(list.getAllByText(/^отказ:/)).toHaveLength(1)
   expect(await list.findByText('Повторы кодов · F02 — 3 проверки')).toBeTruthy()
 
   fireEvent.change(screen.getByLabelText('Двигатель'), { target: { value: 'ЯМЗ-536' } })
@@ -50,6 +52,7 @@ test('состояние «Есть заявка» показывает номе
   fireEvent.click(await screen.findByRole('button', { name: 'Есть заявка 1' }))
   expect(screen.getByRole('button', { name: 'Карантин 10' })).toBeTruthy()
   expect(await screen.findByText('Заявки · TKT-0042')).toBeTruthy()
+  expect(screen.queryByText(/^отказ:/)).toBeNull()
   expect(fetcher).toHaveBeenCalledWith('/api/tickets?vehicle_id=O263CH47', expect.anything())
   fireEvent.click(screen.getByRole('link', { name: priorityVehicle.vehicle_id }))
   const tickets = await screen.findByRole('region', { name: 'Заявки в ТОиР' })
