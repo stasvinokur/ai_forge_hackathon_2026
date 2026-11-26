@@ -154,11 +154,13 @@ def test_variant_markers_for_yamz_and_zmz() -> None:
 
 
 @pytest.fixture(scope="module")
-def corpus() -> tuple[dict[str, list[PageRecord]], dict[str, list[ChunkRecord]]]:
+def corpus(
+    manual_page_records: Path,
+) -> tuple[dict[str, list[PageRecord]], dict[str, list[ChunkRecord]]]:
     with (ROOT / "config" / "manuals.yaml").open(encoding="utf-8") as file:
         manuals = yaml.safe_load(file)["manuals"]
     pages: dict[str, list[PageRecord]] = defaultdict(list)
-    with (ROOT / "data" / "index" / "pages.jsonl").open(encoding="utf-8") as file:
+    with manual_page_records.open(encoding="utf-8") as file:
         for line in file:
             item: PageRecord = json.loads(line)
             pages[item["doc_id"]].append(item)

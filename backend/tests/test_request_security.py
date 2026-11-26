@@ -64,12 +64,15 @@ def test_origin(app: FastAPI, headers: dict[str, str], status: int) -> None:
 
 
 @pytest.mark.parametrize("dev", [False, True])
-def test_dev_proxy_and_configured_origins(dev: bool, tmp_path: Path) -> None:
+def test_dev_proxy_and_configured_origins(
+    dev: bool, tmp_path: Path, synthetic_index_dir: Path
+) -> None:
     class LocalSettings(Settings):
         model_config = SettingsConfigDict(env_file=None)
 
     settings = LocalSettings(
         database_path=tmp_path / "origins.sqlite",
+        index_dir=synthetic_index_dir,
         auth_secret=None,
         mechanic_password=None,
         chief_password=None,

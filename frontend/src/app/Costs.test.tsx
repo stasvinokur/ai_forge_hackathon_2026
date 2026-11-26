@@ -9,13 +9,15 @@ function openCosts(path = '/fleet/costs', getOverview = costsFixture, {
   loadOffers = () => Response.json(marketOffersFixture()),
   acceptOffer = () => Response.json({ price_rub: pricedOffer.price_rub }),
   pricesUnavailableAt,
+  needsToirCheck,
 }: {
   loadOffers?: () => Response
   acceptOffer?: () => Response | Promise<Response>
   pricesUnavailableAt?: string
+  needsToirCheck?: boolean
 } = {}) {
   window.history.replaceState(null, '', path)
-  const fleet = fleetFixture()
+  const fleet = fleetFixture({ needsToirCheck })
   let price: number | undefined
   let sourceUrl: string | null = null
   const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -84,11 +86,30 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+test('сводка и затраты показывают признак сверки из своих ответов API', async () => {
+  openCosts('/fleet', () => {
+    const overview = costsFixture()
+    const [ticket] = overview.tickets
+    const unknown = { ...ticket, vehicle_id: 'A100AA98', draft_id: 'draft-unknown', state: 'unknown' as const, ticket_id: null }
+    return { ...overview, tickets: [unknown, ticket] }
+  }, { needsToirCheck: true })
+
+  const card = within((await screen.findByRole('link', { name: priorityVehicle.vehicle_id })).closest('li')!)
+  expect(await card.findByText('Требует сверки с ТОиР')).toBeTruthy()
+  expect(card.queryByText('Заявок нет')).toBeNull()
+  const otherCard = within(screen.getByRole('link', { name: 'A100AA98' }).closest('li')!)
+  expect(otherCard.queryByText('Требует сверки с ТОиР')).toBeNull()
+
+  fireEvent.click(screen.getByRole('link', { name: 'Затраты и закупка' }))
+  expect(await ticketParts().findByText('Требует сверки с ТОиР')).toBeTruthy()
+})
+
 test('вкладка затрат показывает суммы, детали, источники и контракты ЕИС', async () => {
   const fetcher = openCosts('/fleet')
-  fireEvent.click(await screen.findByRole('link', { name: 'Затраты' }))
+  fireEvent.click(await screen.findByRole('link', { name: 'Затраты и закупка' }))
   expect(await screen.findByRole('heading', { name: 'Затраты и закупка' })).toBeTruthy()
   expect(window.location.pathname).toBe('/fleet/costs')
+  expect(screen.getByRole('link', { name: 'Затраты и закупка' }).getAttribute('aria-current')).toBe('page')
   expect(fetcher).toHaveBeenCalledWith('/api/costs', expect.objectContaining({ credentials: 'include' }))
   expect(await screen.findByText('обосновано 5 600 ₽')).toBeTruthy()
   expect(screen.getByText('ориентир 9 400 ₽')).toBeTruthy()
@@ -119,7 +140,11 @@ test('вкладка затрат показывает суммы, детали,
 
 test('карточка затрат сопоставляет плановый ремонт с медианой отказа и показывает малую выборку ЕИС', async () => {
   openCosts('/fleet/costs', () => costsWithDelayEstimate(2))
-  const block = within(await screen.findByRole('region', { name: 'Цена промедления' }))
+  const [hero, details] = await screen.findAllByRole('region', { name: 'Цена промедления' })
+  expect(within(hero).getByText('Ремонт сейчас — детали ≈ 15 000 ₽ (оценено 4 из 5 позиций)')).toBeTruthy()
+  expect(hero.textContent).toContain('Отказ двигателя — около 764\u00a0тыс.\u00a0₽')
+  expect(within(hero).getByRole('link', { name: 'Карточка ЕИС' }).getAttribute('href')).toBe(contractUrl)
+  const block = within(details)
   for (const text of [
     'Плановый ремонт сейчас', 'детали ≈ 15 000 ₽ (оценено 4 из 5 позиций) + работа по нормам (ставка ≈ 1 200 ₽/ч, медиана ЕИС)',
     'При отказе узла (двигатель)', '≈ 764 000 ₽', 'медиана 2 контрактов, диапазон 690 000–838 000 ₽',
@@ -141,14 +166,17 @@ test('карточка затрат указывает неизвестную с
     ticket.delay_cost!.planned_parts_rub = 0
     return overview
   })
-  const block = within(await screen.findByRole('region', { name: 'Цена промедления' }))
+  const [hero, details] = await screen.findAllByRole('region', { name: 'Цена промедления' })
+  expect(within(hero).getByText('Ремонт сейчас — стоимость деталей неизвестна (нет цен ЕИС)')).toBeTruthy()
+  const block = within(details)
   expect(block.getByText('стоимость деталей неизвестна (нет цен ЕИС) + работа по нормам (ставка ≈ 1 200 ₽/ч, медиана ЕИС)')).toBeTruthy()
   expect(block.queryByText(/детали ≈ 0/)).toBeNull()
 })
 
 test('карточка затрат показывает до трёх карточек из полной выборки ЕИС', async () => {
   openCosts('/fleet/costs', () => costsWithDelayEstimate(4))
-  const block = within(await screen.findByRole('region', { name: 'Цена промедления' }))
+  const [, details] = await screen.findAllByRole('region', { name: 'Цена промедления' })
+  const block = within(details)
   expect(block.getByText(/медиана 4 контрактов/)).toBeTruthy()
   expect(block.queryByText('мало данных')).toBeNull()
   expect(block.getAllByRole('link').map((link) => link.textContent?.trim())).toEqual([
@@ -168,6 +196,7 @@ test('карточка затрат скрывает блок без оценк�
   const tickets = within(await screen.findByRole('region', { name: 'Заявки' }))
   expect(tickets.getAllByRole('article')).toHaveLength(2)
   expect(tickets.queryByRole('region', { name: 'Цена промедления' })).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Цена промедления' })).toBeNull()
 })
 
 test('своя цена проверяет ввод, сохраняет PUT и сбрасывается DELETE с перезагрузкой затрат', async () => {
@@ -364,7 +393,7 @@ test('сообщает о недоступности цен ЕИС при заг
 
 test('сообщает о недоступности цен ЕИС при выгрузке CSV', async () => {
   openCosts(undefined, undefined, { pricesUnavailableAt: '/api/costs/nmck.csv' })
-  fireEvent.click(await screen.findByRole('button', { name: 'Скачать обоснование НМЦК (CSV)' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Обоснование НМЦК (CSV)' }))
   expect((await screen.findByRole('alert')).textContent).toBe('Цены ЕИС недоступны')
 })
 
@@ -390,7 +419,7 @@ test('скачивание НМЦК получает CSV с cookie и сохра
     filename = this.download
   })
   const fetcher = openCosts()
-  fireEvent.click(await screen.findByRole('button', { name: 'Скачать обоснование НМЦК (CSV)' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Обоснование НМЦК (CSV)' }))
   await waitFor(() => expect(download).toHaveBeenCalledOnce())
   expect(fetcher).toHaveBeenCalledWith('/api/costs/nmck.csv', { credentials: 'include' })
   expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob))
@@ -408,7 +437,7 @@ test('приоритетный список суммирует нескольк�
     ] }
   })
   const chip = await screen.findByText('≈ 15 400 ₽ детали')
-  expect(chip.closest('li')?.textContent).toContain(priorityVehicle.vehicle_id)
+  expect(within(chip.closest('li')!).getByRole('link', { name: priorityVehicle.vehicle_id })).toBeTruthy()
   expect(chip.parentElement?.textContent).toContain('~')
   const delayChip = screen.getByText('отказ: двигатель ≈ 764 тыс. ₽')
   expect(delayChip.parentElement).toBe(chip.parentElement?.parentElement)

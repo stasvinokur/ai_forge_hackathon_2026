@@ -1,5 +1,33 @@
 import { expect, test } from 'vitest'
-import { formatCompactRubles, formatDelayCostChip, formatFailureEvidence, formatPlannedRepair, formatPriceSource, formatRubles, formatUnitPrice, parseFleetPrice } from '../src/domain/costs'
+import {
+  delayCostShares, formatCompactRubles, formatDelayCostChip, formatFailureEvidence, formatPlannedRepair, formatPriceSource,
+  formatRubles, formatUnitPrice, largestDelayCostTicket, parseFleetPrice,
+} from '../src/domain/costs'
+import type { TicketDelayCost } from '../src/domain/costs'
+
+test.each([
+  [15_000, 750_000, { planned: 0.02, failure: 1 }],
+  [1_000, 500, { planned: 1, failure: 0.5 }],
+  [5_000, 5_000, { planned: 1, failure: 1 }],
+  [null, 750_000, { planned: null, failure: 1 }],
+  [0, 0, { planned: 0, failure: 0 }],
+])('шкала стоимости сопоставляет %s и %s по большей сумме', (planned, failure, expected) => {
+  expect(delayCostShares(planned, failure)).toEqual(expected)
+})
+
+test('главное сравнение выбирает наибольшую медиану и сохраняет порядок при равенстве', () => {
+  const estimate: TicketDelayCost = {
+    code: 'F02', failed_node: 'двигатель', basis: '', note: '',
+    planned_parts_rub: 0, labor_rate: { median: null, n: 0, p25: null, p75: null }, failure: null,
+  }
+  const priced = (median: number) => ({
+    delay_cost: { ...estimate, failure: { median, n: 1, min: median, max: median, method: '', contracts: [] } },
+  })
+  const first = priced(50_000)
+  const highest = priced(100_000)
+  expect(largestDelayCostTicket([{ delay_cost: null }, first, highest, priced(100_000)])).toBe(highest)
+  expect(largestDelayCostTicket([{ delay_cost: estimate }, { delay_cost: null }])).toBeUndefined()
+})
 
 test('рубли форматируются по ru-RU с копейками для небольших сумм', () => {
   expect(formatRubles(27.5)).toBe('27,5\u00a0₽')

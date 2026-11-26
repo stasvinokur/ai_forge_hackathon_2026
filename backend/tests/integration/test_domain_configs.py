@@ -11,7 +11,7 @@ import yaml
 from pydantic import TypeAdapter
 
 from mechanic.domain.models import ManualPage, Urgency, Vehicle, VerdictColor
-from mechanic.domain.norms import NormRange
+from mechanic.domain.norms import Norm, NormRange, ProcedureCondition
 from mechanic.domain.rules.applicability import check_applicability
 from mechanic.domain.rules.ticket_policy import recommend_urgency
 from mechanic.domain.rules.triage import TriageStatus, assess_triage, assess_verdict
@@ -25,7 +25,6 @@ from mechanic.infrastructure.config_files import (
 )
 
 _ROOT = Path(__file__).resolve().parents[3]
-_INDEX = _ROOT / "data" / "index"
 _MOCK_DATA = _ROOT / "mocks" / "data"
 _NUMBER = re.compile(r"\d+(?:,\s*\d+)?")
 
@@ -45,16 +44,18 @@ def _vehicles() -> list[Vehicle]:
     return TypeAdapter(list[Vehicle]).validate_python(payload["vehicles"])
 
 
-def test_applicability_matrix_and_config_quotes() -> None:
+def test_applicability_matrix_and_config_quotes(
+    manual_page_records: Path, manual_chunks: Path
+) -> None:
     indexed_pages = {
         ManualPage(doc_id=row["doc_id"], page=row["pdf_page"]): _normalize(
             row["text_clean"]
         )
-        for row in _rows(_INDEX / "pages.jsonl")
+        for row in _rows(manual_page_records)
     }
     covered_pages = {
         (engine, ManualPage(doc_id=row["doc_id"], page=page))
-        for row in _rows(_INDEX / "chunks.jsonl")
+        for row in _rows(manual_chunks)
         for page in range(row["pdf_pages"][0], row["pdf_pages"][1] + 1)
         for engine in row["engines"]
     }
@@ -90,6 +91,9 @@ def test_applicability_matrix_and_config_quotes() -> None:
             assert _normalize(cell["quote"]) in indexed_pages[entry.ref], (engine, code)
 
     for norm in load_norms():
+        if isinstance(norm, ProcedureCondition):
+            assert _normalize(norm.value) in indexed_pages[norm.ref], norm
+            continue
         assert (norm.engine, norm.ref) in covered_pages
         assert _normalize(norm.quote) in indexed_pages[norm.ref], norm
         numbers = [
@@ -129,7 +133,8 @@ def test_main_bearing_torque_keeps_both_yamz236_ranges() -> None:
     assert {
         (norm.value.min, norm.value.max, norm.ref.doc_id, norm.ref.page)
         for norm in load_norms()
-        if norm.engine == "ЯМЗ-236М2"
+        if isinstance(norm, Norm)
+        and norm.engine == "ЯМЗ-236М2"
         and norm.parameter == "момент затяжки болтов крышек коренных подшипников"
         and norm.unit == "Н·м"
         and isinstance(norm.value, NormRange)
@@ -183,7 +188,7 @@ def test_fault_terms_and_urgency_cover_all_codes() -> None:
     terms = load_fault_terms()
     rules = load_urgency()
     codes = {f"F{number:02d}" for number in range(1, 15)}
-    assert set(terms) == set(rules) == codes
+    assert set(terms) == set(rules.base) == codes
     assert "гидротолкатель" in terms["F01"].by_engine["ЗМЗ-40905.10"]
     by_urgency = {
         urgency: {

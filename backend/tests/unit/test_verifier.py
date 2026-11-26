@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 
 from mechanic.domain.models import Evidence, Reference
@@ -94,13 +92,9 @@ def test_verifier_does_not_use_injected_source_text() -> None:
     "answer", ["не более 100 кПа", "не выше 100 кПа", "100 кПа", "12 оборотов в минуту"]
 )
 def test_verifier_rejects_changed_boundary_and_unsupported_written_rpm(
-    real_pages: IndexedManualPages, answer: str
+    answer: str,
 ) -> None:
-    chunk = next(
-        item
-        for item in real_pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")
-        if "не менее 100 кПа" in item.text
-    )
+    chunk = _chunk("pressure", "Давление в контрольной установке не менее 100 кПа.")
     result = verify_answer(answer, cited_chunk_ids=[chunk.chunk_id], evidence=[chunk])
     assert not result.ok
     assert result.unsupported_numbers[0].text == answer
@@ -111,11 +105,8 @@ def test_verifier_keeps_engine_designation() -> None:
 
 
 @pytest.fixture(scope="module")
-def real_pages() -> IndexedManualPages:
-    root = Path(__file__).resolve().parents[3]
-    return IndexedManualPages(
-        root / "data/index/chunks.jsonl", root / "config/manuals.yaml"
-    )
+def real_pages(real_manual_pages: IndexedManualPages) -> IndexedManualPages:
+    return real_manual_pages
 
 
 def test_table_units_come_from_context(real_pages: IndexedManualPages) -> None:

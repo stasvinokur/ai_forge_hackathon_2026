@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 
 from mechanic.domain.models import (
@@ -14,23 +12,19 @@ from mechanic.domain.models import (
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
 from mechanic.domain.rules.ticket_policy import (
     TicketPolicyError,
-    UrgencyRule,
+    UrgencyPolicy,
     build_ticket_request,
     recommend_urgency,
     transition_ticket,
     validate_ticket_request,
 )
 from mechanic.domain.rules.triage import TriageThresholds
-from mechanic.infrastructure.manual_pages import IndexedManualPages
 
-_URGENCY = {
-    code: UrgencyRule(
-        urgency=Urgency.HIGH, reason="Требуется срочный осмотр двигателя."
-    )
-    for code in ("F01", "F02", "F03", "F14")
-}
-_URGENCY["F10"] = UrgencyRule(
-    urgency=Urgency.LOW, reason="Проверку можно запланировать."
+_URGENCY = UrgencyPolicy(
+    base={code: Urgency.HIGH for code in ("F01", "F02", "F03", "F14")}
+    | {"F05": Urgency.MEDIUM, "F10": Urgency.LOW},
+    raise_at=0.9,
+    lower_preliminary_below=0.5,
 )
 
 _EVIDENCE = Evidence(
@@ -45,14 +39,13 @@ _EVIDENCE = Evidence(
 
 @pytest.fixture(scope="module")
 def yamz536_cooling() -> Evidence:
-    root = Path(__file__).resolve().parents[3]
-    pages = IndexedManualPages(
-        root / "data/index/chunks.jsonl", root / "config/manuals.yaml"
-    )
-    return next(
-        chunk
-        for chunk in pages.read_page("yamz536_re", 116, "ЯМЗ-536")
-        if "элементу ЖМТ и омывает" in chunk.text
+    return Evidence(
+        chunk_id="test-cooling",
+        doc_id="yamz536_re",
+        designation="Тестовая инструкция ЯМЗ-536",
+        pdf_pages=(116,),
+        engines=("ЯМЗ-536",),
+        text="Осмотрите контрольный контур охлаждения.",
     )
 
 
@@ -97,6 +90,41 @@ def test_configured_high_urgency(code: str) -> None:
 def test_low_and_default_urgency() -> None:
     assert recommend_urgency("F10", _URGENCY).urgency == Urgency.LOW
     assert recommend_urgency("F05", _URGENCY).urgency == Urgency.MEDIUM
+
+
+@pytest.mark.parametrize(
+    ("code", "score", "preliminary", "expected"),
+    [
+        ("F05", 0.89, False, Urgency.MEDIUM),
+        ("F05", 0.9, False, Urgency.HIGH),
+        ("F01", 1, False, Urgency.HIGH),
+        ("F10", 0.92, False, Urgency.MEDIUM),
+        ("F05", 0.49, False, Urgency.MEDIUM),
+        ("F05", 0.5, True, Urgency.MEDIUM),
+        ("F05", 0.49, True, Urgency.LOW),
+        ("F01", 0.49, True, Urgency.MEDIUM),
+        ("F10", 0.49, True, Urgency.LOW),
+        ("F05", None, True, Urgency.MEDIUM),
+    ],
+)
+def test_score_adjusts_urgency_by_at_most_one_level(
+    code: str, score: float | None, preliminary: bool, expected: Urgency
+) -> None:
+    recommendation = recommend_urgency(
+        code, _URGENCY, anomaly_score=score, preliminary=preliminary
+    )
+    assert recommendation.urgency == expected
+    assert "запрещено" not in recommendation.reason
+
+
+def test_urgency_reason_explains_the_change_and_recommends_defect_inspection() -> None:
+    recommendation = recommend_urgency("F05", _URGENCY, anomaly_score=0.92)
+    assert recommendation.reason == (
+        "Базово medium по F05, поднято до high: уровень отклонения 0,92. "
+        "Рекомендуем дефектовку до выпуска в рейс."
+    )
+    lowered = recommend_urgency("F05", _URGENCY, anomaly_score=0.41, preliminary=True)
+    assert "снижено до low: уровень отклонения 0,41" in lowered.reason
 
 
 @pytest.mark.parametrize(

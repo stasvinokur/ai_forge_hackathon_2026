@@ -2,8 +2,10 @@
 
 import csv
 import json
+import sqlite3
 from collections import deque
 from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -20,6 +22,7 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue, SecretStr
 from starlette.types import Message, Scope
 
+from mechanic import bootstrap
 from mechanic.application.agent.events import AgentEvent
 from mechanic.application.errors import DraftConflict, ExternalServiceError
 from mechanic.application.ports import (
@@ -39,8 +42,10 @@ from mechanic.domain.models import (
     TicketRequest,
     TicketState,
     User,
+    Vehicle,
 )
 from mechanic.domain.rules.ticket_policy import supported_spare_parts
+from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
 from mechanic.infrastructure.http.searxng import SearxngPartsSearch
 from mechanic.infrastructure.pdf_renderer import PdfPageRenderer
 from mechanic.infrastructure.persistence.database import Database, append_audit
@@ -124,13 +129,31 @@ class Workshop:
 
 
 @pytest.fixture
+def workshop_index_dir(request: pytest.FixtureRequest, synthetic_index_dir: Path) -> Path:
+    if getattr(request, "param", False):
+        chunks: Path = request.getfixturevalue("manual_chunks")
+        return chunks.parent
+    return synthetic_index_dir
+
+
+requires_manual_index = pytest.mark.parametrize(
+    "workshop_index_dir", [True], indirect=True, ids=["manual-index"]
+)
+
+
+@pytest.fixture
 def workshop(
-    tmp_path: Path, settings: Settings, mock_ml_app: FastAPI, mock_toir_app: FastAPI
+    tmp_path: Path,
+    settings: Settings,
+    mock_ml_app: FastAPI,
+    mock_toir_app: FastAPI,
+    workshop_index_dir: Path,
 ) -> Workshop:
     password, chief_password = token_urlsafe(32), token_urlsafe(32)
     config = settings.model_copy(
         update={
             "database_path": tmp_path / "mechanic.sqlite",
+            "index_dir": workshop_index_dir,
             "auth_secret": SecretStr(token_urlsafe(32)),
             "mechanic_login": "mechanic-test",
             "mechanic_password": SecretStr(password),
@@ -247,6 +270,7 @@ def _chat(
     return events
 
 
+@requires_manual_index
 def test_parts_offers_reach_sse_and_chat_history_without_changing_draft(
     workshop: Workshop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -402,6 +426,7 @@ def test_market_offers_compare_prices_and_filter_external_data(
     assert workshop.toir.requests == []
 
 
+@requires_manual_index
 def test_market_accept_checks_displayed_price_and_audits_saved_price(
     workshop: Workshop,
     market_search: tuple[MarketSearch, list[str]],
@@ -671,6 +696,7 @@ def test_costs_role_gates(workshop: Workshop) -> None:
             assert client.request(method, path).status_code == 403
 
 
+@requires_manual_index
 def test_c1_costs_and_saved_fleet_prices(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -854,6 +880,140 @@ def test_c1_costs_and_saved_fleet_prices(
         )
 
 
+def test_vehicle_lists_include_recent_checks_and_ticket_states_without_prices(
+    workshop: Workshop,
+    ticket_request: TicketRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bootstrap, "_PRICES_DIR", tmp_path / "missing-prices")
+    database = Database(workshop.settings.database_path)
+    store = SQLiteMechanicStore(database)
+    list_vehicles = JsonVehicleRepo.list_vehicles
+    list_calls = 0
+
+    def with_long_history(repo: JsonVehicleRepo) -> tuple[Vehicle, ...]:
+        nonlocal list_calls
+        list_calls += 1
+        vehicles = list_vehicles(repo)
+        car = next(vehicle for vehicle in vehicles if vehicle.vehicle_id == VEHICLE)
+        latest = next(check for check in car.sessions if check.session_id == SESSION)
+        older = tuple(
+            latest.model_copy(
+                update={
+                    "session_id": f"older-{index}",
+                    "checked_at": latest.checked_at - timedelta(days=index),
+                    **({"status": "check_failed"} if index == 1 else {}),
+                }
+            )
+            for index in range(1, 10)
+        )
+        extended = car.model_copy(update={"sessions": (latest, *older)})
+        unchecked = car.model_copy(update={"vehicle_id": "A000AA00", "sessions": ()})
+        return (
+            *(extended if vehicle is car else vehicle for vehicle in vehicles),
+            unchecked,
+        )
+
+    def no_vehicle_lookup(_: JsonVehicleRepo, vehicle_id: str) -> Vehicle:
+        pytest.fail(f"Лишнее чтение карточки {vehicle_id}")
+
+    connect = Database.connect
+    queries: list[str] = []
+
+    @contextmanager
+    def trace_connection(db: Database, **kwargs) -> Iterator[sqlite3.Connection]:
+        with connect(db, **kwargs) as conn:
+            conn.set_trace_callback(queries.append)
+            yield conn
+
+    with TestClient(workshop.app) as client:
+        for payload, state, ticket_id in (
+            (ticket_request, TicketState.UNKNOWN, None),
+            (
+                ticket_request.model_copy(
+                    update={
+                        "vehicle_id": VEHICLE,
+                        "session_id": SESSION,
+                        "anomaly_type": "F02",
+                    }
+                ),
+                TicketState.CREATED,
+                "TKT-8123",
+            ),
+        ):
+            draft = store.save_draft(
+                TicketDraft(draft_id=state, payload=payload),
+                login="mechanic-test",
+                inspection_confirmed=False,
+                cited_evidence=(),
+            )
+            assert store.start_sending(draft, login="mechanic-test")
+            store.finish_sending(
+                draft.model_copy(update={"state": state, "ticket_id": ticket_id}),
+                login="mechanic-test",
+            )
+        monkeypatch.setattr(JsonVehicleRepo, "list_vehicles", with_long_history)
+        monkeypatch.setattr(JsonVehicleRepo, "get_vehicle", no_vehicle_lookup)
+        monkeypatch.setattr(Database, "connect", trace_connection)
+
+        for path in ("/api/vehicles", "/api/fleet"):
+            workshop.login(client, chief=path == "/api/fleet")
+            if path == "/api/fleet":
+                assert client.get("/api/costs").status_code == 503
+            queries.clear()
+            list_calls = 0
+            response = client.get(path)
+            assert response.status_code == 200
+            rows = response.json()
+            if path == "/api/fleet":
+                rows = rows["vehicles"]
+            cars = {row["vehicle_id"]: row for row in rows}
+            assert list_calls == 1
+            assert (
+                len(
+                    [
+                        sql
+                        for sql in queries
+                        if "FROM tickets" in sql or "FROM ticket_drafts" in sql
+                    ]
+                )
+                == 1
+            )
+            latest = cars[VEHICLE]
+            assert (
+                latest["last_anomaly_type"] == "F02"
+                and latest["last_anomaly_score"] == 0.85
+            )
+            assert (
+                latest["ticket_ids"] == ["TKT-8123"]
+                and latest["needs_toir_check"] is False
+            )
+            assert latest["triage"] == "in_repair"
+            scores = latest["recent_scores"]
+            assert [point["session_id"] for point in scores] == [
+                *(f"older-{index}" for index in range(7, 0, -1)),
+                SESSION,
+            ]
+            assert (
+                scores[-2]["status"] == "check_failed"
+                and scores[-2]["anomaly_score"] is None
+            )
+            assert scores[-1]["anomaly_score"] == latest["last_anomaly_score"]
+            pending = cars[ticket_request.vehicle_id]
+            assert pending["ticket_ids"] == [] and pending["needs_toir_check"] is True
+            unchecked = next(
+                car for car in cars.values() if car["last_session_id"] is None
+            )
+            assert unchecked["recent_scores"] == unchecked["ticket_ids"] == []
+            assert (
+                unchecked["last_anomaly_type"]
+                is unchecked["last_anomaly_score"]
+                is None
+            )
+            assert unchecked["needs_toir_check"] is False
+
+
 def test_delay_cost_for_priority_vehicles_and_tickets(
     client: TestClient, workshop: Workshop, ticket_request: TicketRequest
 ) -> None:
@@ -951,6 +1111,7 @@ def test_zmz40905_cooling_costs_exclude_replacement_services(
     assert "3498,20" not in body and "2346,00" not in body
 
 
+@requires_manual_index
 def test_purchase_groups_across_requests_and_exports_nmck(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -1179,6 +1340,7 @@ def test_costs_respects_part_quantities_and_uses_current_draft(
     }
 
 
+@requires_manual_index
 def test_c1_verdict_and_shield_before_answer_and_confirm_once(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -1312,6 +1474,7 @@ def test_c1_verdict_and_shield_before_answer_and_confirm_once(
     )
 
 
+@requires_manual_index
 def test_patch_draft_parts_recalculates_references_and_retains_choices(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -1370,6 +1533,7 @@ def test_patch_draft_parts_recalculates_references_and_retains_choices(
     assert rejected.json() == {"detail": "После подтверждения заявки состав деталей изменить нельзя."}
 
 
+@requires_manual_index
 def test_f07_draft_requires_the_mechanic_to_choose_gearbox_parts(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -1383,14 +1547,17 @@ def test_f07_draft_requires_the_mechanic_to_choose_gearbox_parts(
     workshop.llm.steps.extend(
         [
             (_call("get_diagnosis", session_id=session),),
-            (_call("read_page", doc_id="yamz236_re", pdf_page=137),),
+            (
+                _call("read_page", doc_id="yamz236_re", pdf_page=132),
+                _call("read_page", doc_id="yamz236_re", pdf_page=137),
+            ),
             (
                 _call(
                     "draft_ticket",
                     conclusion="Проверить состояние коробки передач.",
-                    operations=["Сверить исполнение коробки передач."],
+                    operations=["Проверить крепление коробки передач к двигателю."],
                     spare_parts=[*before],
-                    evidence_ids=["yamz236_re:137:01"],
+                    evidence_ids=["yamz236_re:132:02", "yamz236_re:137:01"],
                 ),
             ),
             (
@@ -1427,6 +1594,7 @@ def test_f07_draft_requires_the_mechanic_to_choose_gearbox_parts(
     assert json.loads(workshop.toir.requests[0].content)["spare_parts"] == after
 
 
+@requires_manual_index
 def test_kit_keeps_llm_parts_first_and_preserves_a_shared_reference(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -1442,7 +1610,7 @@ def test_kit_keeps_llm_parts_first_and_preserves_a_shared_reference(
                 _call(
                     "draft_ticket",
                     conclusion="Нужно проверить систему смазки двигателя.",
-                    operations=["Осмотреть соединения и фильтр."],
+                    operations=["Проверить сигнализатор фильтра."],
                     spare_parts=[OIL_FILTER, stud, OIL_FILTER, "датчика"],
                     evidence_ids=[KIT_CHUNKS[1], "yamz236_rk:048:01"],
                 ),
@@ -1501,6 +1669,7 @@ def _operation_refusal() -> LLMToolCall:
     )
 
 
+@requires_manual_index
 def test_check_context_reaches_followup_without_duplicate_verdict(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -1568,8 +1737,8 @@ def test_inapplicable_code_blocks_inspection_and_text_draft(
 ) -> None:
     vehicle, session = "K354KC98", "S-0087"
     expected = (
-        "Код не соответствует конструкции двигателя — заявка недоступна "
-        "до решения главного механика"
+        "Код не соответствует конструкции двигателя по карточке машины — вероятная ошибка модели "
+        "диагностики. Заявка недоступна до уточнения данных"
     )
     inspection = client.post(
         "/api/inspection/confirm", json={"vehicle_id": vehicle, "session_id": session}
@@ -1587,7 +1756,8 @@ def test_inapplicable_code_blocks_inspection_and_text_draft(
     )
     assert "ticket_draft" not in events
     assert events["verdict"]["anomaly_type"] == "F12"
-    assert expected in events["answer"]["sections"]["answer"]
+    assert "Код F12 не соответствует двигателю ЯМЗ-536 по карточке машины" in events["answer"]["sections"]["answer"]
+    assert "Заявка недоступна до уточнения данных." in events["answer"]["sections"]["answer"]
     state = client.get(f"/api/vehicles/{vehicle}/sessions/{session}/state").json()
     assert state == {
         "verdict": events["verdict"],
@@ -1600,6 +1770,7 @@ def test_inapplicable_code_blocks_inspection_and_text_draft(
     assert not workshop.toir.requests
 
 
+@requires_manual_index
 def test_confirm_rechecks_applicability_before_posting(
     client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1620,20 +1791,21 @@ def test_confirm_rechecks_applicability_before_posting(
     assert state["draft"]["state"] == "draft" and not workshop.toir.requests
 
 
+@requires_manual_index
 def test_applicable_code_without_configured_kit_keeps_only_cited_pages(
     client: TestClient, workshop: Workshop
 ) -> None:
     vehicle, session = "O263CH47", "S-0029"
-    source = "yamz236_re:009:01"
+    source = "yamz236_re:026:02"
     workshop.llm.steps.extend(
         [
             (_call("get_diagnosis", session_id=session),),
-            (_call("read_page", doc_id="yamz236_re", pdf_page=9),),
+            (_call("read_page", doc_id="yamz236_re", pdf_page=26),),
             (
                 _call(
                     "draft_ticket",
                     conclusion="Неисправность системы зарядки требует проверки.",
-                    operations=["Проверить генератор."],
+                    operations=["Выполнить техническое обслуживание генератора по регламенту."],
                     evidence_ids=[source],
                 ),
             ),
@@ -1651,12 +1823,28 @@ def test_applicable_code_without_configured_kit_keeps_only_cited_pages(
         "ticket_draft"
     ]
     assert draft["payload"]["anomaly_type"] == "F05"
+    assert draft["recommended_urgency"] == draft["urgency"] == draft["payload"]["urgency"] == "high"
+    assert draft["urgency_reason"] == (
+        "Базово medium по F05, поднято до high: уровень отклонения 0,92. "
+        "Рекомендуем дефектовку до выпуска в рейс."
+    )
     assert draft["payload"]["spare_parts"] == draft["parts_ui"] == []
     assert draft["payload"]["references"] == [
-        {"manual": "236-3902150-Б РЭ", "pdf_page": 9},
+        {"manual": "236-3902150-Б РЭ", "pdf_page": 26},
     ]
+    assert not workshop.toir.requests
+    draft_path = f"/api/tickets/drafts/{draft['draft_id']}"
+    edited = client.patch(draft_path, json={"revision": draft["revision"], "urgency_override": "low"})
+    assert edited.status_code == 200
+    assert edited.json()["recommended_urgency"] == "high" and edited.json()["urgency"] == "low"
+    assert edited.json()["urgency_reason"] == draft["urgency_reason"]
+    confirmed = client.post(f"{draft_path}/confirm", json={"revision": edited.json()["revision"]})
+    assert confirmed.status_code == 200 and confirmed.json()["state"] == "created"
+    (request,) = workshop.toir.requests
+    assert json.loads(request.content)["urgency"] == "low"
 
 
+@requires_manual_index
 def test_norm_conflict_survives_chat_persistence(client: TestClient) -> None:
     answer = dict(_chat(client, message="Момент затяжки крышек коренных подшипников?"))[
         "answer"
@@ -1757,6 +1945,7 @@ def test_nearest_round_trips_and_legacy_answer_gets_defaults(
 
 
 @pytest.mark.parametrize("fail_after_verdict", [False, True])
+@requires_manual_index
 def test_c1_c2_c3_with_connection_failure(
     client: TestClient, workshop: Workshop, fail_after_verdict: bool
 ) -> None:
@@ -1787,7 +1976,7 @@ def test_c1_c2_c3_with_connection_failure(
     )["ticket_draft"]
     payload = draft["payload"]
     assert payload["anomaly_type"] == "F02" and payload["urgency"] == "high"
-    assert payload["operations"] == ["Осмотр/дефектовка узла «система смазки»."]
+    assert payload["operations"] == ["Проверить давление масла на прогретом двигателе."]
     assert payload["references"] and workshop.toir.requests == []
     assert payload["spare_parts"] == [OIL_VALVE, OIL_FILTER]
     confirmed = client.post(
@@ -1818,6 +2007,7 @@ def test_c1_c2_c3_with_connection_failure(
     assert workshop.llm.failures == 4
 
 
+@requires_manual_index
 def test_vehicle_history_tool_includes_saved_ticket_and_draft(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -2179,6 +2369,7 @@ def test_vehicle_history_and_real_route_roles(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize("llm_outage", [False, True])
+@requires_manual_index
 def test_preliminary_inspection_unlocks_draft(
     client: TestClient,
     workshop: Workshop,
@@ -2227,6 +2418,7 @@ def test_preliminary_inspection_unlocks_draft(
 
 
 @pytest.mark.parametrize(("status", "state"), [(422, "failed"), (503, "unknown")])
+@requires_manual_index
 def test_only_unknown_keeps_session_reserved(
     client: TestClient, workshop: Workshop, status: int, state: str
 ) -> None:
@@ -2257,6 +2449,7 @@ def test_only_unknown_keeps_session_reserved(
         assert client.get(STATE_PATH).json()["draft"] == saved
 
 
+@requires_manual_index
 def test_failed_revision_can_be_sent_again(
     client: TestClient, workshop: Workshop
 ) -> None:
@@ -2289,6 +2482,7 @@ def test_failed_revision_can_be_sent_again(
 
 
 @pytest.mark.parametrize("read_first", ["state", "confirm"])
+@requires_manual_index
 def test_stale_sending_recovers_at_start_and_when_read_after_restart(
     workshop: Workshop,
     read_first: str,

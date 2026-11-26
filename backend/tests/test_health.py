@@ -27,6 +27,7 @@ def test_health(tmp_path: Path) -> None:
     app = build_app(
         LocalSettings(
             database_path=tmp_path / "health.sqlite",
+            index_dir=tmp_path / "missing-index",
             auth_secret=None,
             mechanic_password=None,
             chief_password=None,
@@ -41,17 +42,18 @@ def test_health(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("failure", ["sqlite", "knowledge_index"])
 def test_critical_dependency_missing_at_startup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    tmp_path: Path, synthetic_index_dir: Path, caplog: pytest.LogCaptureFixture, failure: str
 ) -> None:
     database_path = tmp_path / "ready.sqlite"
     if failure == "sqlite":
         database_path.mkdir()
-    else:
-        monkeypatch.setattr(bootstrap, "_INDEX_DIR", tmp_path)
+    password = token_urlsafe(32)
     settings = LocalSettings(
         database_path=database_path,
-        auth_secret=None,
-        mechanic_password=None,
+        index_dir=synthetic_index_dir if failure == "sqlite" else tmp_path / "missing-index",
+        auth_secret=SecretStr(token_urlsafe(32)),
+        mechanic_login="ready-test",
+        mechanic_password=SecretStr(password),
         chief_password=None,
     )
     transport = httpx.MockTransport(lambda _request: httpx.Response(503))
@@ -67,6 +69,19 @@ def test_critical_dependency_missing_at_startup(
         ready = client.get("/api/ready")
         assert ready.status_code == 503 and ready.json() == {"status": "not_ready"}
         assert client.get("/api/vehicles").status_code == 503
+        if failure == "knowledge_index":
+            assert client.post(
+                "/api/auth/login",
+                json={"login": settings.mechanic_login, "password": password},
+            ).status_code == 200
+            report = client.get("/api/ready")
+            assert report.status_code == 503
+            check = next(
+                item for item in report.json()["checks"] if item["name"] == failure
+            )
+            detail = "Индекс руководств не найден: make manuals && make index"
+            assert check["critical"] and not check["ok"] and check["detail"] == detail
+            assert detail in caplog.messages
 
 
 @pytest.mark.parametrize(
@@ -88,6 +103,7 @@ def test_critical_dependency_missing_at_startup(
 )
 def test_readiness(
     tmp_path: Path,
+    synthetic_index_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure: str | None,
     parts_search_enabled: bool,
@@ -131,6 +147,7 @@ def test_readiness(
         return httpx.Response(503 if failure == name else 200)
 
     transport = httpx.MockTransport(dependency)
+    monkeypatch.setenv("INDEX_DIR", str(synthetic_index_dir))
     settings = LocalSettings(
         database_path=tmp_path / "ready.sqlite",
         auth_secret=SecretStr(token_urlsafe(32)),

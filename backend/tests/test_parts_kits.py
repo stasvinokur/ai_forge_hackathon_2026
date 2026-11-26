@@ -63,7 +63,7 @@ def _contains_designation(text: str, designation: str) -> bool:
     return re.search(pattern, text.translate(DASHES)) is not None
 
 
-def test_parts_kits() -> None:
+def test_parts_kits(manual_chunks: Path) -> None:
     registry = yaml.safe_load((CONFIG / "parts_kits.yaml").read_text(encoding="utf-8"))
     assert isinstance(registry, dict) and set(registry) == {"kits"}
     kits = registry["kits"]
@@ -80,7 +80,7 @@ def test_parts_kits() -> None:
         _base(manual["designation"].removesuffix(" РЭ").removesuffix(" РК"))
         for manual in manuals.values()
     }
-    with (ROOT / "data/index/chunks.jsonl").open(encoding="utf-8") as file:
+    with manual_chunks.open(encoding="utf-8") as file:
         chunks = {chunk["chunk_id"]: chunk for chunk in map(json.loads, file)}
     with gzip.open(
         ROOT / "data/prices/eis_auto_parts.jsonl.gz", "rt", encoding="utf-8"
@@ -163,10 +163,10 @@ def test_parts_kits() -> None:
     assert pairs == sorted(latest_applicable - PAIRS_WITHOUT_KIT)
 
 
-def test_all_kit_parts_have_applicable_evidence_in_the_page_index() -> None:
-    pages = IndexedManualPages(
-        ROOT / "data/index/chunks.jsonl", CONFIG / "manuals.yaml"
-    )
+def test_all_kit_parts_have_applicable_evidence_in_the_page_index(
+    real_manual_pages: IndexedManualPages,
+) -> None:
+    pages = real_manual_pages
     kits = load_parts_kits(CONFIG)
     for (engine, _), parts in kits.items():
         for part in parts:

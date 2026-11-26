@@ -4,76 +4,129 @@ import type { VehicleHistory } from '../domain/vehicle'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
 import { TrendChart } from '../presentation/components/TrendChart'
 import { App } from './App'
+import { costsFixture } from './costsFixtures'
 import { fleetFixture, priorityVehicle } from './fleetFixtures'
 
-function openPage(path = '/fleet', options?: Parameters<typeof fleetFixture>[0]) {
+function openPage(path = '/fleet', options?: Parameters<typeof fleetFixture>[0], costs = Response.json(costsFixture())) {
   window.history.replaceState(null, '', path)
   const fixture = fleetFixture(options)
-  const fetcher = vi.fn(async (url: RequestInfo | URL) => fixture.response(String(url)))
+  const fetcher = vi.fn(async (url: RequestInfo | URL) => url === '/api/costs' ? costs.clone() : fixture.response(String(url)))
   render(<App api={createMechanicApi(fetcher)} />)
-  return { fixture, fetcher }
+  return { fixture, fetcher, requests: () => fetcher.mock.calls.map(([url]) => String(url)).toSorted() }
 }
 
 afterEach(cleanup)
 
-test('сводка показывает счётчики исходного парка и сохраняет приоритет API при фильтрации', async () => {
-  const { fetcher } = openPage()
+test('выбор машины показывает код и показатель из единственного запроса списка', async () => {
+  const { requests } = openPage('/mechanic', { role: 'mechanic' })
+  const list = within(await screen.findByRole('list', { name: 'Машины' }))
 
-  await screen.findByRole('button', { name: 'Карантин 11' })
+  const card = within(await list.findByRole('link', { name: /О 263 СН 47/ }))
+  expect(list.getAllByRole('link')).toHaveLength(50)
+  expect(card.getByText('F02 · 0,92')).toBeTruthy()
+  expect(within(list.getByRole('link', { name: /С 100 СС 98/ })).getByText('0,00')).toBeTruthy()
+  expect(requests()).toEqual(['/api/auth/me', '/api/vehicles'])
+})
+
+test('сводка показывает счётчики, порядок и динамику парка из одного запроса списка', async () => {
+  const { requests } = openPage()
+
+  const quarantine = await screen.findByRole('button', { name: 'Карантин 11', description: 'Дефектовка до выпуска в рейс' })
+  expect(within(quarantine).getByText('Дефектовка до выпуска в рейс')).toBeTruthy()
+  expect(screen.getByText('Парк сегодня')).toBeTruthy()
+  expect(screen.getByText('20.11.2026').getAttribute('datetime')).toBe(priorityVehicle.last_checked_at)
+  expect(screen.getByRole('img', { name: 'Доли парка: норма 25, требует внимания 14, карантин 11, есть заявка 0' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Норма 25' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Требует внимания 14' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Есть заявка 0' })).toBeTruthy()
   const list = within(screen.getByRole('list', { name: 'Приоритетный список' }))
   const links = list.getAllByRole('link')
   expect(links).toHaveLength(50)
-  expect(links.slice(0, 2).map((link) => link.textContent)).toEqual(['O263CH47', 'A100AA98'])
+  const first = within(list.getAllByRole('listitem')[0])
+  expect(links.slice(0, 2).map((link) => link.getAttribute('aria-label'))).toEqual(['O263CH47', 'A100AA98'])
+  expect(first.getByRole('img', { name: 'Госномер О 263 СН 47' })).toBeTruthy()
+  const trend = first.getByRole('img', { name: 'Динамика уровня отклонения: 0,39 → 0,66 → нет показателя → 0,75 → 0,92. Порог 0,5' })
+  expect(trend.querySelectorAll('polyline')).toHaveLength(2)
+  expect(first.getByText('F02 · 0,92')).toBeTruthy()
   expect(list.getAllByRole('listitem')[0].textContent).toContain(priorityVehicle.reason)
   expect(within(list.getAllByRole('listitem')[0]).getByText('отказ: двигатель ≈ 764 тыс. ₽')).toBeTruthy()
   expect(list.getAllByText(/^отказ:/)).toHaveLength(1)
-  expect(await list.findByText('Повторы кодов · F02 — 3 проверки')).toBeTruthy()
+  expect(first.getByText('Повторы кодов · F02')).toBeTruthy()
+  expect(await first.findByText('≈ 15 000 ₽ детали')).toBeTruthy()
+  expect(requests()).toEqual(['/api/auth/me', '/api/costs', '/api/fleet'])
 
   fireEvent.change(screen.getByLabelText('Двигатель'), { target: { value: 'ЯМЗ-536' } })
 
   await screen.findByRole('button', { name: 'Карантин 0' })
   expect(within(screen.getByRole('list', { name: 'Приоритетный список' })).getAllByRole('link')).toHaveLength(39)
-  expect(fetcher.mock.calls.some(([url]) =>
-    new URL(String(url), window.location.origin).searchParams.get('engine_model') === 'ЯМЗ-536',
-  )).toBe(true)
+  expect(requests()).toEqual(['/api/auth/me', '/api/costs', '/api/fleet'])
+})
+
+test('сводка по двигателю с прямой ссылки сохраняет сводные данные при 503 от затрат', async () => {
+  const unavailable = Response.json({ detail: 'Цены ЕИС недоступны' }, { status: 503 })
+  const { requests } = openPage('/fleet?engine_model=ЯМЗ-236М2', { needsToirCheck: true }, unavailable)
+
+  const list = within(await screen.findByRole('list', { name: 'Приоритетный список' }))
+  const card = within(list.getByRole('link', { name: priorityVehicle.vehicle_id }).closest('li')!)
+  expect(list.getAllByRole('link')).toHaveLength(11)
+  expect(card.getByText('Требует сверки с ТОиР')).toBeTruthy()
+  expect(card.queryByText('Заявок нет')).toBeNull()
+  expect(card.getByRole('img', { name: /^Динамика уровня отклонения/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Карантин 11' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Норма 0' })).toBeTruthy()
+  expect(screen.queryByText(/≈ .* ₽ детали/)).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(requests()).toEqual(['/api/auth/me', '/api/costs', '/api/fleet'])
 })
 
 test('состояние «Есть заявка» показывает номер в сводке и карточке', async () => {
-  const { fixture, fetcher } = openPage()
+  const { fixture, fetcher, requests } = openPage()
   await screen.findByRole('button', { name: 'Есть заявка 0' })
   fireEvent.click(screen.getByRole('link', { name: 'Журнал агента' }))
-  await screen.findByRole('heading', { name: 'Журнал агента' })
+  await screen.findByText('Почему упало давление масла?')
   fixture.createTicket()
+  fetcher.mockClear()
   fireEvent.click(screen.getByRole('link', { name: 'Сводка парка' }))
 
   fireEvent.click(await screen.findByRole('button', { name: 'Есть заявка 1' }))
   expect(screen.getByRole('button', { name: 'Карантин 10' })).toBeTruthy()
   expect(await screen.findByText('Заявки · TKT-0042')).toBeTruthy()
   expect(screen.queryByText(/^отказ:/)).toBeNull()
-  expect(fetcher).toHaveBeenCalledWith('/api/tickets?vehicle_id=O263CH47', expect.anything())
+  expect(requests()).toEqual(['/api/costs', '/api/fleet'])
   fireEvent.click(screen.getByRole('link', { name: priorityVehicle.vehicle_id }))
   const tickets = await screen.findByRole('region', { name: 'Заявки в ТОиР' })
   expect(within(tickets).getByText('TKT-0042')).toBeTruthy()
+  expect(requests()).toEqual(['/api/costs', '/api/fleet', `/api/vehicles/${priorityVehicle.vehicle_id}/history`])
+})
+
+test('карточка по прямой ссылке берёт признак сверки из сводки и загружает историю', async () => {
+  const { requests } = openPage(`/fleet/${priorityVehicle.vehicle_id}`, { needsToirCheck: true })
+
+  const heading = await screen.findByRole('heading', { name: priorityVehicle.vehicle_id })
+  expect(await within(heading.parentElement!).findByText('Требует сверки с ТОиР')).toBeTruthy()
+  const tickets = within(screen.getByRole('region', { name: 'Заявки в ТОиР' }))
+  expect(tickets.getByText('Результат отправки неизвестен, проверьте в ТОиР')).toBeTruthy()
+  expect(tickets.queryByText('У машины пока нет заявок.')).toBeNull()
+  expect(requests()).toEqual(['/api/auth/me', '/api/fleet', `/api/vehicles/${priorityVehicle.vehicle_id}/history`])
 })
 
 test('С4: фильтрует карантин, открывает историю и даёт главному механику перейти в рабочую карточку', async () => {
-  openPage()
+  const { requests } = openPage()
   fireEvent.click(await screen.findByRole('button', { name: 'Карантин 11' }))
   const links = within(screen.getByRole('list', { name: 'Приоритетный список' })).getAllByRole('link')
   expect(links).toHaveLength(11)
-  expect(links[0].textContent).toBe(priorityVehicle.vehicle_id)
+  expect(links[0].getAttribute('aria-label')).toBe(priorityVehicle.vehicle_id)
   fireEvent.click(links[0])
 
   const history = await screen.findByRole('table', { name: 'История проверок' })
+  expect(screen.getByRole('link', { name: 'Сводка парка' }).getAttribute('aria-current')).toBe('page')
   expect(within(history).getByRole('columnheader', { name: 'Показатель' })).toBeTruthy()
   expect(history.textContent).not.toMatch(/\b(?:score|anomaly_score|signal_quality|check_failed)\b/i)
   expect(within(history).getByText('S-005')).toBeTruthy()
   expect(within(history).getByText('Сбой записи')).toBeTruthy()
   expect(screen.getByRole('figure', { name: 'Динамика показателя отклонения' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Журнал по машине' }).getAttribute('href')).toBe('/fleet/audit?vehicle=O263CH47')
+  expect(requests()).toEqual(['/api/auth/me', '/api/costs', '/api/fleet', `/api/vehicles/${priorityVehicle.vehicle_id}/history`])
 
   fireEvent.click(screen.getByRole('link', { name: 'Открыть у механика' }))
   expect(await screen.findByRole('link', { name: 'Карточка в парке' })).toBeTruthy()

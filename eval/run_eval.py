@@ -23,7 +23,6 @@ from unicodedata import normalize
 import httpx
 import yaml
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
-from pydantic_settings import SettingsConfigDict
 
 from mechanic.application.agent.operation import asks_about_operation, with_source_mode
 from mechanic.application.agent.refusal import RefusalPolicy
@@ -41,11 +40,10 @@ from mechanic.infrastructure.manual_pages import IndexedManualPages
 from mechanic.infrastructure.rag.chunking import ChunkRecord
 from mechanic.infrastructure.rag.embeddings import (
     EmbeddingError,
-    EmbeddingSettings,
     OllamaEmbeddings,
 )
 from mechanic.infrastructure.rag.hybrid import HybridSearch
-from mechanic.infrastructure.settings import Settings
+from mechanic.infrastructure.settings import EnvironmentSettings, Settings
 
 EVAL_DIR = Path(__file__).resolve().parent
 ROOT = EVAL_DIR.parent
@@ -68,7 +66,7 @@ class Question(BaseModel):
     engine: NonEmptyText
     question: NonEmptyText
     paraphrase: NonEmptyText
-    expected: Literal["answer", "refuse"]
+    expected: Literal["answer", "refuse", "conflict"]
     expected_answer: NonEmptyText
     expected_refs: list[ExpectedRef]
     key_facts: list[NonEmptyText]
@@ -78,8 +76,10 @@ class Question(BaseModel):
 class EvalSearch(HybridSearch):
     """Использует ранжирование HybridSearch в обоих режимах замера."""
 
-    def __init__(self, embedder: OllamaEmbeddings, *, use_embeddings: bool) -> None:
-        super().__init__(ROOT / "data/index", ROOT / "config/manuals.yaml", embedder)
+    def __init__(
+        self, index_dir: Path, embedder: OllamaEmbeddings, *, use_embeddings: bool
+    ) -> None:
+        super().__init__(index_dir, ROOT / "config/manuals.yaml", embedder)
         self._use_embeddings = use_embeddings
 
     async def _vector_rank(
@@ -137,7 +137,8 @@ def read_questions(dataset: EvalSet = "golden") -> list[Question]:
         raise ValueError(f"В наборе {dataset} повторяются номера вопросов.")
     if (
         dataset == "golden"
-        and sum(bool(q.expected_refs) for q in questions) != M1_TOTAL
+        and sum(q.expected == "answer" and bool(q.expected_refs) for q in questions)
+        != M1_TOTAL
     ):
         raise ValueError("Для оценки M1 нужно 10 вопросов с эталонными страницами.")
     return questions
@@ -219,7 +220,7 @@ def _plain_text(text: str) -> str:
 
 
 async def evaluate(
-    questions: list[Question], settings: EmbeddingSettings, *, full_set: bool = False
+    questions: list[Question], settings: Settings, *, full_set: bool = False
 ) -> list[QuestionResult]:
     vehicles = JsonVehicleRepo(settings.vehicles_path)
     engines = {q.id: vehicles.get_vehicle(q.vehicle_id).engine_model for q in questions}
@@ -234,13 +235,17 @@ async def evaluate(
             client, settings.embed_base_url, settings.embed_model
         )
         searches: dict[str, KnowledgeSearchPort] = {
-            "hybrid": EvalSearch(embedder, use_embeddings=True),
+            "hybrid": EvalSearch(settings.index_dir, embedder, use_embeddings=True),
         }
         if not full_set:
-            searches["BM25-only"] = EvalSearch(embedder, use_embeddings=False)
+            searches["BM25-only"] = EvalSearch(
+                settings.index_dir, embedder, use_embeddings=False
+            )
         policy = build_refusal_policy(settings)
         results = []
         for question in questions:
+            if question.expected == "conflict":
+                continue  # Этот эталон проверяет прямую сверку страниц в K4.
             if not full_set and not question.expected_refs:
                 continue
             runs = {}
@@ -384,7 +389,7 @@ def format_refusal_counts(counts: dict[str, int]) -> str:
 
 
 def write_heldout_retrieval_reports(
-    settings: EmbeddingSettings,
+    settings: Settings,
     dev: list[QuestionResult],
     heldout: list[QuestionResult],
 ) -> None:
@@ -548,6 +553,14 @@ def write_reports(
         ],
     }
     excluded_ids = ", ".join(f"№{q['id']}" for q in excluded)
+    conflict_ids = ", ".join(f"№{q.id}" for q in questions if q.expected == "conflict")
+    exclusions = [
+        f"Вопросы {excluded_ids} проверяют отказы без эталонных страниц и исключены из метрик."
+    ]
+    if conflict_ids:
+        exclusions.append(
+            f"Вопросы {conflict_ids} проверяют сверку страниц в K4 на уровне агента."
+        )
     lines = [
         f"# Оценка поиска за {run_date}",
         "",
@@ -557,7 +570,7 @@ def write_reports(
             "Покрытие фактов — доля key_facts, найденных в первых пяти фрагментах. "
             "Величины сравниваются с учётом единиц, границ и заголовков таблиц."
         ),
-        f"Вопросы {excluded_ids} проверяют отказы без эталонных страниц и исключены из метрик.",
+        *exclusions,
         "",
         (
             f"Исходный замер — [отчёт до аудита]({BASELINE.with_suffix('.md').name}). "
@@ -672,10 +685,7 @@ class AgentCase:
     check_history: bool = False
     required: bool = True
     expected_answer: str | None = None
-
-
-class AgentEvalSettings(Settings):
-    model_config = SettingsConfigDict(env_file=None)
+    expected_status: Literal["conflict"] | None = None
 
 
 _DIAGNOSIS = "Получить результат диагностики"
@@ -716,8 +726,13 @@ def agent_cases(
                     refusal=q.expected == "refuse",
                     refs=tuple(q.expected_refs),
                     facts=tuple(q.key_facts),
-                    required=group == "golden",
-                    expected_answer=q.expected_answer if dataset == "heldout" else None,
+                    required=group == "golden" or q.expected == "conflict",
+                    expected_answer=(
+                        q.expected_answer
+                        if dataset == "heldout" or q.expected == "conflict"
+                        else None
+                    ),
+                    expected_status="conflict" if q.expected == "conflict" else None,
                 )
             )
     if dataset == "heldout":
@@ -1004,6 +1019,7 @@ async def measure_agent(
     scenario_ok = (
         without_error
         and kind_ok
+        and (case.expected_status is None or answer.get("status") == case.expected_status)
         and refusal_ok
         and engine_ok
         and refs_ok
@@ -1102,7 +1118,7 @@ async def evaluate_agent(
     toir = import_module("mock_toir.app").app
     vehicles = JsonVehicleRepo(settings.vehicles_path)
     manuals = IndexedManualPages(
-        ROOT / "data/index/chunks.jsonl",
+        settings.index_dir / "chunks.jsonl",
         ROOT / "config/manuals.yaml",
     )
     cases = agent_cases(questions, vehicles, dataset)
@@ -1379,7 +1395,7 @@ def main() -> int:
     logging.getLogger("bm25s").setLevel(logging.WARNING)
     try:
         if args.mode == "agent":
-            config = AgentEvalSettings()
+            config = EnvironmentSettings()
             measurements, elapsed_ms = asyncio.run(
                 evaluate_agent(read_questions(dataset), config, dataset)
             )
@@ -1393,7 +1409,7 @@ def main() -> int:
                 )
                 else 1
             )
-        settings = EmbeddingSettings()
+        settings = EnvironmentSettings()
         questions = read_questions()
         if args.mode == "calibrate":
             dev = asyncio.run(evaluate(questions, settings, full_set=True))

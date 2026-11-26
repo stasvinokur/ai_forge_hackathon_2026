@@ -7,6 +7,9 @@ import pytest
 from pydantic import JsonValue
 
 from mechanic.application.agent import Agent, AgentEvent, RefusalPolicy
+from mechanic.application.agent.answer_sections import check_sections
+from mechanic.application.agent.operation import RELEASE_RECOMMENDATION
+from mechanic.application.agent.tools import AnswerSections, FinalAnswerArgs
 from mechanic.application.errors import ExternalServiceError
 from mechanic.application.ports import (
     LLMMessage,
@@ -24,6 +27,7 @@ from mechanic.infrastructure.config_files import (
     load_applicability,
     load_fault_terms,
     load_norms,
+    load_procedure_actions,
     load_triage,
     load_urgency,
 )
@@ -39,10 +43,8 @@ CYLINDER_HEAD_CHUNK = "yamz236_rk:072:01"
 
 
 @pytest.fixture(scope="module")
-def pages() -> IndexedManualPages:
-    return IndexedManualPages(
-        ROOT / "data/index/chunks.jsonl", ROOT / "config/manuals.yaml"
-    )
+def pages(real_manual_pages: IndexedManualPages) -> IndexedManualPages:
+    return real_manual_pages
 
 
 @pytest.fixture(scope="module")
@@ -158,6 +160,7 @@ def _make_agent(
         manuals_by_engine=pages.manuals_by_engine,
         applicability=load_applicability(),
         fault_terms=load_fault_terms(),
+        procedure_actions=load_procedure_actions(),
         thresholds=load_triage(),
         urgency_rules=load_urgency(),
         norms=load_norms() if norms is None else norms,
@@ -228,6 +231,118 @@ async def _run(
 
 def _data(events: list[AgentEvent], name: str) -> dict[str, JsonValue]:
     return next(event.data for event in events if event.event == name)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "не выпускать машину в рейс",
+        "нельзя выпускать",
+        "выпуск запрещён",
+        "эксплуатация запрещена",
+        "запрещается эксплуатировать",
+        "не эксплуатировать",
+        "выпуск на линию не допускается",
+        "не следует выпускать автомобиль",
+    ],
+)
+def test_release_prohibition_requires_a_cited_rule_with_the_same_condition(
+    phrase: str,
+) -> None:
+    rule = f"При горящем сигнализаторе {phrase}."
+    source = Evidence(
+        chunk_id="release",
+        doc_id="manual",
+        designation="РЭ",
+        pdf_pages=(19,),
+        source_mode="operation",
+        text=rule,
+    )
+    answer = FinalAnswerArgs(
+        kind="diagnostic",
+        sections=AnswerSections(observations=rule),
+        evidence_ids=(source.chunk_id,),
+    )
+    assert check_sections(answer, (source,)).sections == {"observations": rule}
+    for unverified in (
+        (),
+        (source.model_copy(update={"source_mode": "bench"}),),
+        (source.model_copy(update={"pdf_pages": (18, 19)}),),
+        (source.model_copy(update={"text": f"При перегреве {phrase}."}),),
+    ):
+        checked = check_sections(answer, unverified)
+        assert checked.sections == {"limitations": RELEASE_RECOMMENDATION}
+        assert checked.has_uncited_steps
+    bare = answer.model_copy(
+        update={"sections": AnswerSections(observations=phrase.capitalize())}
+    )
+    assert check_sections(bare, (source,)).sections == {
+        "limitations": RELEASE_RECOMMENDATION
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "works", "supported"),
+    [
+        (
+            "Проверить давление масла. Компрессор пневмотормозов установлен на корпусе.",
+            ["Проверить компрессор пневмотормозов."],
+            [False],
+        ),
+        (
+            "Компрессор пневмотормозов можно снять для доступа к шестерням.",
+            ["Снять компрессор пневмотормозов."],
+            [False],
+        ),
+        (
+            "Проверить давление масла при исправном компрессоре пневмотормозов.",
+            ["Проверить компрессор пневмотормозов."],
+            [False],
+        ),
+        (
+            "Проверка компрессора пневмотормозов ........ 90",
+            ["Проверить компрессор пневмотормозов."],
+            [False],
+        ),
+        (
+            "Проверка компрессора пневмотормозов",
+            ["Проверить компрессор пневмотормозов."],
+            [False],
+        ),
+        (
+            "1. Проверка компрессора пневмотормозов.",
+            ["Проверить компрессор пневмотормозов."],
+            [True],
+        ),
+        (
+            "Проверьте компрессор пневмотормозов. Затяните болты насоса.",
+            [
+                "Проверить компрессор пневмотормозов.",
+                "Затянуть болты насоса.",
+                "Проверить компрессор пневмотормозов и заменить компрессор пневмотормозов.",
+            ],
+            [True, False, False],
+        ),
+        ("Осмотрите визуально.", ["Осмотреть компрессор пневмотормозов."], [True]),
+    ],
+)
+def test_procedure_requires_an_action_for_each_work(
+    text: str,
+    works: list[str],
+    supported: list[bool],
+) -> None:
+    actions = load_procedure_actions()
+    node = "компрессор пневмотормозов"
+    source = Evidence(
+        chunk_id="section",
+        doc_id="manual",
+        designation="РЭ",
+        pdf_pages=(90,),
+        section=node if text.startswith("Осмотрите визуально") else None,
+        text=text,
+    )
+    prescriptions = actions.prescriptions((source,), (node,))
+    assert [actions.supports(work, prescriptions) for work in works] == supported
 
 
 @pytest.mark.asyncio
@@ -523,7 +638,7 @@ async def test_f02_uses_diagnosis_norms_without_search(
     norms = [
         norm
         for norm in load_norms()
-        if norm.engine == engine and "F02" in norm.fault_codes
+        if isinstance(norm, Norm) and norm.engine == engine and "F02" in norm.fault_codes
     ]
     assert source["limits"] == [
         {
@@ -537,7 +652,8 @@ async def test_f02_uses_diagnosis_norms_without_search(
     answer = _data(events, "answer")
     sections = answer["sections"]
     assert isinstance(sections, dict)
-    assert sections["observations"] == "Отклонение F02."
+    assert str(sections["observations"]).endswith("Отклонение F02.")
+    assert ("Вердикт предварительный" in str(sections["observations"])) == (color == "yellow_preliminary")
     assert sections["limitations"] == limitations
     checked = sections["checks"]
     assert isinstance(checked, dict) and isinstance(checked["steps"], list)
@@ -567,7 +683,7 @@ async def test_f02_uses_diagnosis_norms_without_search(
 
 @pytest.mark.asyncio
 async def test_f02_without_norm_for_vehicle_engine_cannot_cite_yamz(
-    repo: JsonVehicleRepo, pages: IndexedManualPages
+    repo: JsonVehicleRepo, synthetic_manual_pages: IndexedManualPages
 ) -> None:
     llm = ScriptedLLM(
         _call("get_diagnosis", session_id="S-0139"),
@@ -575,7 +691,7 @@ async def test_f02_without_norm_for_vehicle_engine_cannot_cite_yamz(
         _diagnostic_final(),
     )
     events = await _run(
-        _make_agent(repo, pages, llm, search=FixtureSearch()),
+        _make_agent(repo, synthetic_manual_pages, llm, search=FixtureSearch()),
         "Объясни проверку.",
         vehicle_id="H275AA47",
         session_id="S-0139",
@@ -710,7 +826,7 @@ async def test_norm_requires_matching_code_and_quote_on_referenced_page(
     norm = next(
         norm
         for norm in load_norms()
-        if norm.engine == "ЯМЗ-236М2" and "F02" in norm.fault_codes
+        if isinstance(norm, Norm) and norm.engine == "ЯМЗ-236М2" and "F02" in norm.fault_codes
     )
     wrong_code = norm.model_copy(update={"fault_codes": frozenset({"F01"})})
     wrong_quote = norm.model_copy(
@@ -847,7 +963,7 @@ async def test_bearing_terms_in_repair_context_do_not_change_torque_parameter(
 
 @pytest.mark.asyncio
 async def test_history_uses_selected_vehicle_and_keeps_observations(
-    repo: JsonVehicleRepo, pages: IndexedManualPages
+    repo: JsonVehicleRepo, synthetic_manual_pages: IndexedManualPages
 ) -> None:
     llm = ScriptedLLM(
         _call("get_vehicle_history"),
@@ -855,7 +971,7 @@ async def test_history_uses_selected_vehicle_and_keeps_observations(
     )
     ml = FixtureML(repo)
     events = await _run(
-        _make_agent(repo, pages, llm, ml=ml),
+        _make_agent(repo, synthetic_manual_pages, llm, ml=ml),
         "Сопоставь предыдущую проверку машины с выбранной.",
         vehicle_id="P348EE78",
         session_id="S-0034",
@@ -948,11 +1064,11 @@ async def test_verifier_removes_broken_diameter_step_and_preserves_flow(
 
 @pytest.mark.asyncio
 async def test_c3_failure_is_grey_and_stops_even_if_model_calls_draft(
-    repo: JsonVehicleRepo, pages: IndexedManualPages
+    repo: JsonVehicleRepo, synthetic_manual_pages: IndexedManualPages
 ) -> None:
     llm = ScriptedLLM((*_call("get_diagnosis", session_id="S-0113"), *_draft()))
     events = await _run(
-        _make_agent(repo, pages, llm),
+        _make_agent(repo, synthetic_manual_pages, llm),
         "Объясни проверку и создай заявку.",
         vehicle_id="H142OX78",
         session_id="S-0113",
@@ -1090,14 +1206,14 @@ async def test_search_and_page_are_locked_to_vehicle_engine(
 )
 async def test_code_refuses_before_llm_or_search(
     repo: JsonVehicleRepo,
-    pages: IndexedManualPages,
+    synthetic_manual_pages: IndexedManualPages,
     question: str,
     vehicle: str,
     reason: str,
 ) -> None:
     llm, search = ScriptedLLM(), FixtureSearch()
     events = await _run(
-        _make_agent(repo, pages, llm, search=search),
+        _make_agent(repo, synthetic_manual_pages, llm, search=search),
         question,
         vehicle_id=vehicle,
         session_id=None,
@@ -1184,6 +1300,78 @@ async def test_bearing_assembly_conditions_do_not_go_through_llm(
 @pytest.mark.parametrize(
     "question",
     [
+        "Когда регулировать тепловые зазоры клапанов?",
+        "Через сколько после остановки можно регулировать клапаны на 236-м?",
+        "Можно ли регулировать клапаны сразу, как заглушил мотор?",
+    ],
+)
+async def test_valve_adjustment_conditions_show_all_three_indexed_sources(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, question: str
+) -> None:
+    llm, search = ScriptedLLM(), FixtureSearch()
+    events = await _run(_make_agent(repo, pages, llm, search=search), question)
+    answer = _data(events, "answer")
+    assert [event.event for event in events] == ["answer", "done"]
+    assert answer["status"] == "conflict" and answer["nearest"] == []
+    assert not llm.messages and not search.calls
+    citations = answer["citations"]
+    assert isinstance(citations, list)
+    assert [item["chunk_id"] for item in citations if isinstance(item, dict)] == [
+        "yamz236_re:031:03",
+        "yamz236_rk:269:02",
+        "yamz236_rk:276:01",
+    ]
+    rows = answer["norms_conflict"]
+    assert isinstance(rows, list)
+    assert [(row["pdf_page"], row["value"]) for row in rows if isinstance(row, dict)] == [
+        (31, "на холодном двигателе или менее чем через 15 минут после его остановки"),
+        (269, "не ранее, чем через 15 мин после остановки двигателя"),
+        (276, "на холодном двигателе или не ранее, чем через 15 минут после его остановки"),
+    ]
+    assert all(isinstance(row, dict) and row["unit"] == "" for row in rows)
+    message = str(answer["sections"])
+    assert "специалиста или производителя для вашей модификации ДВС" in message
+    assert "рекомендуем регулировать зазоры на холодном двигателе" in message
+    assert "само по себе не подтверждает, что двигатель остыл" in message
+
+
+@pytest.mark.asyncio
+async def test_valve_adjustment_conditions_do_not_cross_engine_scope(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    llm = ScriptedLLM(_direct_final("Уточните процедуру по руководству."))
+    events = await _run(
+        _make_agent(repo, pages, llm),
+        "Когда регулировать тепловые зазоры клапанов?",
+        vehicle_id="O727CA198",
+        session_id=None,
+    )
+    answer = _data(events, "answer")
+    assert llm.messages and "norms_conflict" not in answer and not answer["citations"]
+
+
+@pytest.mark.asyncio
+async def test_question_about_reduction_valve_does_not_trigger_valve_clearance_conflict(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+) -> None:
+    llm = ScriptedLLM(
+        _call("read_page", doc_id="yamz236_re", pdf_page=19),
+        _direct_final(
+            "Сверьте процедуру для масляного насоса по руководству.", PRESSURE
+        ),
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm),
+        "Когда проверять редукционный клапан масляного насоса?",
+    )
+    assert llm.messages and "norms_conflict" not in _data(events, "answer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question",
+    [
         "Подскажи, как проверить турбокомпрессор?",
         "Как оценить исправность турбины после простоя?",
     ],
@@ -1246,11 +1434,141 @@ async def test_structured_inapplicable_diagnosis_yields_verdict_with_source(
     assert _data(events, "verdict")["color"] == "yellow_preliminary"
     answer = _data(events, "answer")
     assert answer["refusal_reason"] == "inapplicable" and answer["citations"]
+    assert "Код F14 не соответствует двигателю ЯМЗ-236М2 по карточке машины" in str(
+        answer["sections"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_diesel_fuel_code_is_not_a_diagnosis_for_gasoline_vehicle(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    llm = ScriptedLLM(_call("get_diagnosis", session_id="S-0132"))
+    search = FixtureSearch()
+    events = await _run(
+        _make_agent(repo, pages, llm, search=search),
+        "Подготовь черновик заявки.",
+        vehicle_id="Y652CK98",
+        session_id="S-0132",
+        inspection_confirmed=True,
+    )
+    answer = _data(events, "answer")
+    message = str(answer["sections"])
+    assert answer["status"] == "refused"
+    assert "Код F08 не соответствует двигателю ЗМЗ-5234.10 по карточке машины" in message
+    assert "вероятная ошибка модели диагностики, а не диагноз" in message
+    assert "Повторите проверку или проведите дефектовку узла по симптомам." in message
+    assert message.count("Заявка недоступна до уточнения данных.") == 1
+    assert "zmz5234_rk" in str(answer["citations"])
+    assert not search.calls and not any(e.event == "ticket_draft" for e in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["empty", "unrelated", "simplified"])
+async def test_missing_instruction_blocks_draft_and_preserves_check_result(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, mode: str
+) -> None:
+    unrelated = pages.read_page("yamz236_re", 31, "ЯМЗ-236М2")[-1]
+    search = FixtureSearch(unrelated) if mode == "unrelated" else FixtureSearch()
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call("search_manual", query="F05 генератор"),
+        _call(
+            "draft_ticket",
+            conclusion="Обнаружено отклонение F05.",
+            operations=["Заменить генератор."],
+            evidence_ids=[unrelated.chunk_id] if mode == "unrelated" else [],
+        ),
+        _call(
+            "final_answer",
+            kind="diagnostic",
+            sections={},
+            evidence_ids=[],
+            refusal_reason="Не удалось найти инструкцию.",
+        ),
+    )
+    ml = FixtureML(repo, anomaly_type="F05", confidence=0.95)
+    events = await _run(
+        _make_agent(repo, pages, TemplateLLM() if mode == "simplified" else llm, search=search, ml=ml),
+        "Подготовь черновик заявки.",
+    )
+    assert not any(event.event in {"ticket_draft", "error"} for event in events)
+    answer = _data(events, "answer")
+    assert answer["status"] == "not_found" and answer["citations"] == []
+    sections = answer["sections"]
+    assert isinstance(sections, dict)
+    assert sections["observations"]
+    assert "В руководстве на этот двигатель нет инструкции по найденной неисправности" in str(
+        sections["limitations"]
+    )
+    assert "Рекомендуем дефектовку узла по симптомам." in str(sections["limitations"])
+    assert "отклонение F05 на двигателе ЯМЗ-236М2." in str(sections["limitations"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("simplified", [False, True])
+async def test_f10_compressor_location_cannot_support_a_draft(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+    simplified: bool,
+) -> None:
+    source = next(
+        item
+        for item in pages.read_page("yamz536_re", 90, "ЯМЗ-536")
+        if item.chunk_id == "yamz536_re:090:02"
+    )
+    llm = (
+        TemplateLLM()
+        if simplified
+        else ScriptedLLM(
+            _call("get_diagnosis", session_id="S-0055"),
+            _call("search_manual", query="F10 компрессор пневмотормозов"),
+            _call(
+                "draft_ticket",
+                conclusion="Проверка выявила отклонение F10.",
+                operations=["Установить компрессор пневмотормозов."],
+                evidence_ids=[source.chunk_id],
+            ),
+            _call(
+                "final_answer",
+                kind="diagnostic",
+                sections={"observations": "Отклонение F10."},
+                evidence_ids=[source.chunk_id],
+            ),
+        )
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch(source)),
+        "Подготовь черновик заявки.",
+        vehicle_id="E609YT178",
+        session_id="S-0055",
+    )
+    assert _data(events, "verdict")["color"] == "red"
+    assert all(event.event not in {"ticket_draft", "error"} for event in events)
+    answer = _data(events, "answer")
+    assert answer["status"] == "not_found"
+    assert "нет инструкции по найденной неисправности" in str(answer["sections"])
+
+
+@pytest.mark.asyncio
+async def test_f10_compressor_location_is_not_a_check_in_simplified_mode(
+    repo: JsonVehicleRepo, pages: IndexedManualPages,
+) -> None:
+    source = next(
+        item for item in pages.read_page("yamz536_re", 90, "ЯМЗ-536")
+        if item.chunk_id == "yamz536_re:090:02"
+    )
+    agent = _make_agent(repo, pages, TemplateLLM(), search=FixtureSearch(source))
+    events = await _run(
+        agent, "С чего начать осмотр?", vehicle_id="E609YT178", session_id="S-0055"
+    )
+    answer = _data(events, "answer")
+    assert answer["status"] == "not_found" and answer["citations"] == []
 
 
 @pytest.mark.asyncio
 async def test_model_cannot_override_session_or_pass_engine_argument(
-    repo: JsonVehicleRepo, pages: IndexedManualPages
+    repo: JsonVehicleRepo, synthetic_manual_pages: IndexedManualPages
 ) -> None:
     llm = ScriptedLLM(
         _call("get_diagnosis", session_id="S-0113"),
@@ -1260,7 +1578,7 @@ async def test_model_cannot_override_session_or_pass_engine_argument(
     )
     ml, search = FixtureML(repo), FixtureSearch()
     events = await _run(
-        _make_agent(repo, pages, llm, ml=ml, search=search),
+        _make_agent(repo, synthetic_manual_pages, llm, ml=ml, search=search),
         "Как проверить давление масла?",
     )
     assert not ml.calls and not search.calls
@@ -1378,11 +1696,11 @@ async def test_final_answer_removes_unverified_step_after_retry_within_six_round
 
 @pytest.mark.asyncio
 async def test_ml_outage_surfaces_error_and_done(
-    repo: JsonVehicleRepo, pages: IndexedManualPages
+    repo: JsonVehicleRepo, synthetic_manual_pages: IndexedManualPages
 ) -> None:
     llm = ScriptedLLM(_call("get_diagnosis", session_id="S-0043"))
     events = await _run(
-        _make_agent(repo, pages, llm, ml=FixtureML(repo, failure=True)),
+        _make_agent(repo, synthetic_manual_pages, llm, ml=FixtureML(repo, failure=True)),
         "Проверь машину.",
     )
     assert [event.event for event in events] == ["tool_started", "error", "done"]
@@ -1408,3 +1726,144 @@ async def test_preliminary_requires_inspection(
     )
     assert _data(events, "verdict")["color"] == "yellow_preliminary"
     assert any(event.event == "ticket_draft" for event in events) == confirmed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence_ids", [(), (PRESSURE,)])
+async def test_diagnostic_answer_removes_release_prohibition_without_a_manual_quote(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+    evidence_ids: tuple[str, ...],
+) -> None:
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call(
+            "final_answer",
+            kind="diagnostic",
+            sections={
+                "observations": "Проверка выявила отклонение F02. Запрещено выпускать машину в рейс."
+            },
+            evidence_ids=list(evidence_ids),
+        ),
+    )
+    events = await _run(_make_agent(repo, pages, llm), "Объясни результат проверки.")
+    answer = _data(events, "answer")
+    assert answer["status"] == "partial"
+    assert "Проверка выявила отклонение" in str(answer["sections"])
+    assert "Запрещено выпускать машину в рейс." not in str(answer["sections"])
+    assert RELEASE_RECOMMENDATION in str(answer["sections"])
+
+
+@pytest.mark.asyncio
+async def test_draft_requires_prescriptions_for_both_works(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+) -> None:
+    pressure = next(
+        item
+        for item in pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")
+        if item.chunk_id == PRESSURE
+    )
+    wash = pressure.model_copy(
+        update={
+            "chunk_id": "wash",
+            "pdf_pages": (20,),
+            "text": "Промойте корпус масляного фильтра.",
+        }
+    )
+    works: list[JsonValue] = [
+        "Проверить давление масла на прогретом двигателе.",
+        "Промыть корпус масляного фильтра.",
+    ]
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call(
+            "draft_ticket",
+            conclusion="Нужна дефектовка.",
+            operations=works,
+            evidence_ids=[PRESSURE],
+        ),
+        _call("search_manual", query="Промывка корпуса масляного фильтра"),
+        _call(
+            "draft_ticket",
+            conclusion="Нужна дефектовка.",
+            operations=works,
+            evidence_ids=[PRESSURE, wash.chunk_id],
+        ),
+        _diagnostic_final(),
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch(wash)), "Подготовь заявку."
+    )
+    assert any(
+        "нет подтверждения для работы «Промыть" in message
+        for message in llm.tool_messages()
+    )
+    (draft,) = [event for event in events if event.event == "ticket_draft"]
+    payload = draft.data["payload"]
+    assert isinstance(payload, dict) and payload["operations"] == works
+    references = payload["references"]
+    assert isinstance(references, list)
+    assert [ref["pdf_page"] for ref in references if isinstance(ref, dict)] == [19, 20]
+
+
+@pytest.mark.asyncio
+async def test_draft_drops_an_unsupported_release_prohibition(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+) -> None:
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call(
+            "draft_ticket",
+            conclusion="Давление масла требует проверки. Не выпускать машину в рейс.",
+            operations=["Проверить давление масла на прогретом двигателе."],
+            evidence_ids=[PRESSURE],
+        ),
+        _diagnostic_final(),
+    )
+    events = await _run(_make_agent(repo, pages, llm), "Подготовь заявку.")
+    payload = _data(events, "ticket_draft")["payload"]
+    assert isinstance(payload, dict)
+    assert payload["conclusion"] == "Давление масла требует проверки."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("confidence", "color"), [(0.91, "red"), (0.55, "yellow_preliminary")]
+)
+async def test_diagnostic_text_uses_verdict_color_independently_of_inspection(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+    confidence: float,
+    color: str,
+) -> None:
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call(
+            "final_answer",
+            kind="diagnostic",
+            sections={
+                "observations": "Вердикт предварительный, поскольку осмотр не проведён.",
+                "limitations": "Перед ремонтом нужно измерить давление масла.",
+            },
+            evidence_ids=[PRESSURE],
+        ),
+    )
+    ml = FixtureML(repo, confidence=confidence)
+    events = await _run(
+        _make_agent(repo, pages, llm, ml=ml), "Объясни результат проверки."
+    )
+    verdict = _data(events, "verdict")
+    assert verdict["color"] == color and verdict["inspection_confirmed"] is False
+    sections = _data(events, "answer")["sections"]
+    assert isinstance(sections, dict)
+    observations = str(sections["observations"])
+    if color == "red":
+        assert (
+            "предварительн" not in observations and "выявила отклонение" in observations
+        )
+    else:
+        assert "Вердикт предварительный" in observations
+        assert "Проверка не даёт уверенного результата" in observations
+    assert "поскольку осмотр не проведён" not in observations

@@ -26,6 +26,7 @@ from mechanic.domain.models import (
     Evidence,
     Role,
     SignalQuality,
+    TicketDraft,
     TicketRequest,
     TicketState,
     Urgency,
@@ -39,6 +40,7 @@ from mechanic.domain.rules.triage import TriageStatus
 from mechanic.infrastructure.config_files import (
     load_applicability,
     load_fault_terms,
+    load_procedure_actions,
     load_triage,
     load_urgency,
 )
@@ -184,6 +186,7 @@ async def workshop(tmp_path: Path) -> AsyncIterator[Workshop]:
         manuals_by_engine={"ЯМЗ-236М2": frozenset({_SOURCE.doc_id})},
         applicability=matrix,
         fault_terms=load_fault_terms(),
+        procedure_actions=load_procedure_actions(),
         thresholds=thresholds,
         urgency_rules=urgency,
     )
@@ -220,6 +223,57 @@ async def _draft_id(service: MechanicService) -> str:
     draft_id = draft.data["draft_id"]
     assert isinstance(draft_id, str)
     return draft_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["unrelated_source", "unsupported_work", "release_prohibition"]
+)
+async def test_saved_draft_is_rechecked_before_sending(
+    workshop: Workshop,
+    reason: str,
+) -> None:
+    source = _SOURCE
+    operations = ("Проверить давление масла.",)
+    conclusion = "Проверка выявила отклонение F02."
+    if reason == "unrelated_source":
+        source = _SOURCE.model_copy(
+            update={"text": "Проверьте тепловой зазор клапанов."}
+        )
+        message = "нет инструкции по найденной неисправности"
+    elif reason == "unsupported_work":
+        operations += ("Заменить масляный насос.",)
+        message = "нет подтверждения для работы «Заменить масляный насос.»."
+    else:
+        conclusion += " Выпуск запрещён."
+        message = "Для ограничения выпуска нужно правило"
+    store = SQLiteMechanicStore(workshop.database)
+    draft = store.save_draft(
+        TicketDraft(
+            draft_id="old-draft",
+            payload=TicketRequest(
+                vehicle_id=_VEHICLE,
+                session_id=_SESSION,
+                anomaly_type="F02",
+                conclusion=conclusion,
+                urgency=Urgency.HIGH,
+                operations=operations,
+                spare_parts=(),
+                references=source.references,
+            ),
+        ),
+        login=_USER.login,
+        inspection_confirmed=False,
+        cited_evidence=(source,),
+    )
+    with pytest.raises(TicketPolicyError, match=message) as error:
+        await workshop.service.confirm_ticket(
+            draft.draft_id, draft.revision, user=_USER
+        )
+    if reason == "unrelated_source":
+        assert "отклонение F02 на двигателе ЯМЗ-236М2" in str(error.value)
+    assert store.get_draft(draft.draft_id).state == TicketState.DRAFT
+    assert not workshop.toir.requests
 
 
 @pytest.mark.asyncio

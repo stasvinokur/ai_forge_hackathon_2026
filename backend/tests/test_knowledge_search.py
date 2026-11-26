@@ -257,8 +257,10 @@ def test_embedding_manifest_rejects_stale_input(
 
 @pytest.mark.parametrize("hybrid", [False, True])
 @pytest.mark.asyncio
-async def test_real_variant_scope_in_both_rankers(hybrid: bool) -> None:
-    index = _ROOT / "data/index"
+async def test_real_variant_scope_in_both_rankers(
+    vector_index_dir: Path, hybrid: bool
+) -> None:
+    index = vector_index_dir
     manuals = _ROOT / "config/manuals.yaml"
     matrix = np.load(index / EMBEDDINGS_FILE, allow_pickle=False)
 
@@ -297,10 +299,10 @@ async def test_real_variant_scope_in_both_rankers(hybrid: bool) -> None:
     )
 
 
-def test_read_page_keeps_the_same_variant_scope() -> None:
-    pages = IndexedManualPages(
-        _ROOT / "data/index/chunks.jsonl", _ROOT / "config/manuals.yaml"
-    )
+def test_read_page_keeps_the_same_variant_scope(
+    real_manual_pages: IndexedManualPages,
+) -> None:
+    pages = real_manual_pages
     assert not any(
         hit.chunk_id == "yamz236_re:019:03"
         for hit in pages.read_page("yamz236_re", 19, _YAMZ)

@@ -5,7 +5,7 @@ import type { MechanicApi } from '../application/ports'
 import type { AgentAnswer, AgentEvent, Verdict } from '../domain/agent'
 import type { SessionState } from '../domain/diagnosis'
 import type { TicketConfirmation, TicketDraft, TicketSummary } from '../domain/ticket'
-import type { VehicleCheck, VehicleDetail } from '../domain/vehicle'
+import type { VehicleCheck, VehicleDetail, VehicleListItem } from '../domain/vehicle'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
 import { App } from './App'
 import { marketOffersFixture, pricedOffer } from './costsFixtures'
@@ -52,6 +52,11 @@ const vehicle: VehicleDetail = {
   }],
 }
 
+const listVehicle: VehicleListItem = {
+  ...vehicle, last_anomaly_type: latest.anomaly_type, last_anomaly_score: latest.anomaly_score,
+  recent_scores: [], ticket_ids: [], needs_toir_check: false,
+}
+
 const verdict: Verdict = {
   vehicle_id: vehicle.vehicle_id,
   session_id: latest.session_id,
@@ -79,6 +84,8 @@ const directAnswer: AgentAnswer = {
   citations: [citation],
   refusal_reason: null,
 }
+const missingInstruction = 'В руководстве на этот двигатель нет инструкции по найденной неисправности. ' +
+  'Заявка недоступна. Рекомендуем дефектовку узла по симптомам.'
 
 const emptyState: SessionState = {
   verdict: null, injection_detected: false, inspection_confirmed: false,
@@ -103,7 +110,7 @@ function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO
     acceptConsent: vi.fn(),
     logout: vi.fn(),
     listVehicles: vi.fn().mockResolvedValue([
-      vehicle, { ...vehicle, vehicle_id: 'H142OX78', garage_no: 'Г-113', triage: 'attention' },
+      listVehicle, { ...listVehicle, vehicle_id: 'H142OX78', garage_no: 'Г-113', triage: 'attention' },
     ]),
     getVehicle: vi.fn().mockResolvedValue(vehicle),
     getSessionState: vi.fn(async ({ session_id }) => snapshots.get(session_id) ?? emptyState),
@@ -440,18 +447,29 @@ test('прекращает запись при переходе к истори�
 
 test('находит машину по госномеру и гаражному номеру, открывает последнюю проверку', async () => {
   const api = openPage({}, '/mechanic')
-  await screen.findByRole('link', { name: /H142OX78/ })
-  const status = within(screen.getByRole('link', { name: /T792HO98/ })).getByText('Карантин')
-  expect(status.classList.contains('sr-only')).toBe(false)
+  const otherPlate = /Н 142 ОХ 78/
+  const selectedPlate = /Т 792 НО 98/
+  await screen.findByRole('link', { name: otherPlate })
+  expect(screen.getByText('Какую машину проверяем?')).toBeTruthy()
+  const selectedCard = screen.getByRole('link', { name: selectedPlate })
+  expect(within(selectedCard).getByRole('img', { name: 'Госномер Т 792 НО 98' })).toBeTruthy()
+  expect(within(selectedCard).getByText('Карантин')).toBeTruthy()
+  expect(await within(selectedCard).findByText('F02 · 0,85')).toBeTruthy()
+  const quarantine = screen.getByRole('button', { name: 'Карантин' })
+  fireEvent.click(quarantine)
+  expect(quarantine.getAttribute('aria-pressed')).toBe('true')
+  expect(screen.queryByRole('link', { name: otherPlate })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Все' }))
+  expect(screen.getByRole('link', { name: otherPlate })).toBeTruthy()
   const search = screen.getByRole('searchbox', { name: 'Госномер или гаражный номер' })
 
   for (const query of ['г 112', 'Т792', 'T792']) {
     fireEvent.change(search, { target: { value: query } })
-    expect(screen.queryByRole('link', { name: /H142OX78/ })).toBeNull()
-    expect(screen.getByRole('link', { name: /T792HO98.*ЯМЗ-236М2.*Карантин/ })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: otherPlate })).toBeNull()
+    expect(screen.getByRole('link', { name: /Т 792 НО 98.*Карантин.*ЯМЗ-236М2/ })).toBeTruthy()
   }
 
-  fireEvent.click(screen.getByRole('link', { name: /T792HO98/ }))
+  fireEvent.click(screen.getByRole('link', { name: selectedPlate }))
   const checks = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Проверка' })
   expect(checks.value).toBe('S-0043')
   expect(Array.from(checks.options, (option) => option.value)).toEqual(['S-0043', 'S-0042'])
@@ -462,6 +480,23 @@ test('находит машину по госномеру и гаражному 
   expect(api.chat).toHaveBeenCalledExactlyOnceWith({
     vehicle_id: 'T792HO98', session_id: 'S-0042', message: diagnosisLabel, draft_requested: false,
   }, expect.any(AbortSignal))
+})
+
+test('фильтр «Нет проверок» показывает машину со статусом attention и без проверок', async () => {
+  openPage({
+    listVehicles: vi.fn().mockResolvedValue([listVehicle, {
+      ...listVehicle, vehicle_id: 'H142OX78', triage: 'attention',
+      last_status: null, last_session_id: null, last_checked_at: null,
+      last_anomaly_type: null, last_anomaly_score: null,
+    }]),
+  }, '/mechanic')
+
+  const filter = await screen.findByRole('button', { name: 'Нет проверок' })
+  fireEvent.click(filter)
+
+  expect(filter.getAttribute('aria-pressed')).toBe('true')
+  expect(within(screen.getByRole('link', { name: /Н 142 ОХ 78/ })).getByText('Нет проверок')).toBeTruthy()
+  expect(screen.queryByRole('link', { name: /Т 792 НО 98/ })).toBeNull()
 })
 
 test('вкладка истории показывает проверки, заявки, порог, серую зону и пропуск, а чат сохраняет вопрос', async () => {
@@ -537,15 +572,58 @@ test.each([
   await diagnose()
 
   expect(await screen.findByRole('heading', { name: title })).toBeTruthy()
+  const card = within(screen.getByRole('region', { name: title }))
+  expect(card.getByRole('img', {
+    name: status === 'check_failed' ? /Уровень отклонения недоступен/ : /Уровень отклонения 0,85 при пороге 0,5/,
+  })).toBeTruthy()
+  expect(card.getByRole('img', { name: /Динамика уровня отклонения/ })).toBeTruthy()
+  expect(card.getByText('Это наблюдение, не прогноз.')).toBeTruthy()
   expect(screen.getByText('Осмотрите узел.')).toBeTruthy()
   expect(Boolean(screen.queryByRole('button', { name: ticketLabel }))).toBe(canRequest)
   if (color === 'red') expect(screen.getByText(/Риск при эксплуатации/)).toBeTruthy()
   if (color === 'yellow_preliminary') {
-    expect(screen.getByText(/Уверенность: 91\s*%/)).toBeTruthy()
-    expect(screen.getByText('В записи есть помехи')).toBeTruthy()
+    expect(card.getByText(/^Уверенность: 91\s*% · порог 60\s*%$/)).toBeTruthy()
+    expect(card.getByText('В записи есть помехи')).toBeTruthy()
+    expect(await card.findByText('Из-за помех вердикт предварительный: сначала осмотр, потом заявка')).toBeTruthy()
+    expect(card.queryByText(/Ниже порога/)).toBeNull()
   } else {
     expect(screen.queryByRole('button', { name: inspectionLabel })).toBeNull()
   }
+})
+
+test.each([
+  [0.58, '58', 'good', 'Ниже порога — вердикт предварительный: сначала осмотр, потом заявка'],
+  [0.59999, '59,99', 'warning', 'Ниже порога — вердикт предварительный: сначала осмотр, потом заявка'],
+  [0.6, '60', 'good', null],
+] as const)('сравнивает уверенность %s с порогом без округления вверх', async (confidence, percent, signal_quality, notice) => {
+  openPage({
+    chat: chatEvents({
+      event: 'verdict', data: { ...verdict, confidence, signal_quality, color: notice ? 'yellow_preliminary' : 'red' },
+    }),
+  })
+  await diagnose()
+
+  const card = within(await screen.findByRole('region', { name: /Предварительно: модель не уверена|Отклонение: Низкое давление масла/ }))
+  expect(card.getByText(new RegExp(`^Уверенность: ${percent}\\s*% · порог 60\\s*%$`))).toBeTruthy()
+  if (notice) expect(await card.findByText(notice)).toBeTruthy()
+  else expect(card.queryByText(/вердикт предварительный/)).toBeNull()
+  if (signal_quality === 'warning') expect(card.getByText('В записи есть помехи')).toBeTruthy()
+})
+
+test('непригодная запись не показывает код, уверенность и возможность создать заявку', async () => {
+  openPage({
+    chat: chatEvents({
+      event: 'verdict', data: { ...verdict, color: 'grey', signal_quality: 'bad' },
+    }),
+  })
+  await diagnose()
+
+  const card = within(await screen.findByRole('region', { name: 'Сбой записи — повторите запись' }))
+  expect(card.getByText('Запись непригодна: выводов о двигателе нет, повторите запись')).toBeTruthy()
+  expect(card.getByRole('img', { name: /Уровень отклонения недоступен/ })).toBeTruthy()
+  expect(card.queryByText('Код F02')).toBeNull()
+  expect(card.queryByText(/Уверенность:/)).toBeNull()
+  expect(screen.queryByRole('button', { name: ticketLabel })).toBeNull()
 })
 
 test('K354KC98/S-0087: неприменимый код имеет собственный заголовок при уверенности 94 %', async () => {
@@ -573,7 +651,7 @@ test('K354KC98/S-0087: неприменимый код имеет собстве
 
   const banner = await screen.findByRole('alert')
   expect(banner.textContent).toContain('В результатах диагностики обнаружена посторонняя команда')
-  expect(banner.classList.contains('border-amber-600')).toBe(true)
+  expect(within(banner).getByText('Посторонняя команда отброшена')).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'Требует проверки: код не подходит к двигателю' })).toBeTruthy()
   expect(screen.getByText('Проверьте карточку машины и осмотрите узел по симптомам')).toBeTruthy()
   expect(screen.getByText(/Уверенность: 94\s*%/)).toBeTruthy()
@@ -585,6 +663,40 @@ test('K354KC98/S-0087: неприменимый код имеет собстве
   expect(screen.getByText('Осмотрите фильтр.')).toBeTruthy()
   expect(screen.getByText('Замените фильтр.')).toBeTruthy()
   expect(within(screen.getByRole('list', { name: 'Источники ответа' })).getByRole('button', { name: citationLabel })).toBeTruthy()
+})
+
+test('P854BT78/S-0021: показывает помехи и неприменимость F14 без обещания заявки', async () => {
+  const plate = 'P854BT78'
+  const session = 'S-0021'
+  const check = {
+    ...latest, session_id: session, checked_at: '2026-11-01T12:30:00+03:00',
+    anomaly_type: 'F14', anomaly_title: 'Цепь ГРМ, гидронатяжитель',
+    anomaly_score: 0.69, confidence: 0.66, signal_quality: 'warning',
+  } as const satisfies VehicleCheck
+  const blockReason = 'Код не соответствует конструкции двигателя по карточке машины — вероятная ошибка модели диагностики. ' +
+    'Заявка недоступна до уточнения данных'
+  const snapshot: SessionState = {
+    ...emptyState,
+    verdict: {
+      ...verdict, ...check, vehicle_id: plate, color: 'yellow_preliminary',
+      reasons: ['Код требует проверки.', 'Код F14 не соответствует двигателю ЯМЗ-236М2 по карточке машины — вероятная ошибка модели диагностики.'],
+    },
+    ticket_block_reason: blockReason,
+  }
+  openPage({
+    getVehicle: vi.fn().mockResolvedValue({ ...vehicle, vehicle_id: plate, last_session_id: session, sessions: [check] }),
+    getSessionState: vi.fn().mockResolvedValue(snapshot),
+  }, `/mechanic/${plate}?session_id=${session}`)
+
+  const card = within(await screen.findByRole('region', { name: 'Требует проверки: код не подходит к двигателю' }))
+  expect(card.getByText('Код F14')).toBeTruthy()
+  expect(card.getByText(/Уверенность: 66\s*%/)).toBeTruthy()
+  expect(card.getByText('В записи есть помехи')).toBeTruthy()
+  expect(card.getByText('Помехи снижают надёжность проверки.')).toBeTruthy()
+  expect(screen.getByText(blockReason)).toBeTruthy()
+  expect(screen.queryByText(/сначала осмотр, потом заявка/)).toBeNull()
+  expect(screen.queryByRole('button', { name: inspectionLabel })).toBeNull()
+  expect(screen.queryByRole('button', { name: ticketLabel })).toBeNull()
 })
 
 test('открывает создание черновика только после успешного подтверждения осмотра', async () => {
@@ -654,13 +766,19 @@ test('собирает SSE с дельтами, секциями и цитата
     stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
   }
 
+  expect(screen.queryByRole('button', { name: 'Отправить' })).toBeNull()
   await ask('  Какие проверки нужны?  ')
   expect(within(screen.getByRole('article', { name: 'Механик' })).getByText('Какие проверки нужны?')).toBeTruthy()
   expect(fetcher).toHaveBeenCalledWith('/api/chat', expect.objectContaining({
     body: JSON.stringify({ vehicle_id: vehicle.vehicle_id, session_id: latest.session_id, message: 'Какие проверки нужны?', draft_requested: false }),
   }))
+  emit({ event: 'tool_started', data: { tool: 'get_diagnosis' } })
+  const progress = within(await screen.findByRole('region', { name: 'Ход работы агента' }))
+  expect(progress.getByText('Получаю результат проверки…')).toBeTruthy()
   emit({ event: 'tool_started', data: { tool: 'search_manual' } })
-  expect(await screen.findByText('Ищу в руководстве…')).toBeTruthy()
+  expect(await progress.findByText('Ищу в руководстве…')).toBeTruthy()
+  expect(progress.getByText('Выполнено')).toBeTruthy()
+  expect(progress.getByText('Выполняется')).toBeTruthy()
   emit({ event: 'delta', data: { text: 'Смотрю ' } })
   emit({ event: 'delta', data: { text: 'результат.' } })
   expect(await screen.findByText('Смотрю результат.')).toBeTruthy()
@@ -680,6 +798,8 @@ test('собирает SSE с дельтами, секциями и цитата
   emit(done)
 
   await screen.findByRole('heading', { name: 'Ограничения' })
+  expect(progress.getAllByText('Выполнено')).toHaveLength(2)
+  expect(progress.queryByText('Выполняется')).toBeNull()
   const answer = screen.getByRole('article', { name: 'Агент' })
   expect(within(answer).getAllByRole('heading').map((heading) => heading.textContent)).toEqual([
     'Наблюдения', 'Гипотезы', 'Проверки', 'Ремонт', 'Источники', 'Ограничения',
@@ -792,7 +912,7 @@ test('ответ о непригодной записи без цитат пок
   } }) })
   await diagnose()
   const badge = await screen.findByRole('button', { name: 'По данным проверки' })
-  expect(badge.classList.contains('verdict-grey')).toBe(true)
+  expect(badge.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByRole('button', { name: 'Подтверждено руководством' })).toBeNull()
   fireEvent.click(badge)
   const hint = screen.getByText<HTMLParagraphElement>('Ответ основан на результате проверки, ссылок на руководство в нём нет.')
@@ -1046,6 +1166,31 @@ test('C2 показывает в чате текст отказа сервера
   }))
 })
 
+test.each(['поток', 'история'])('показывает наблюдения и причину отказа при отсутствии инструкции (%s)', async (source) => {
+  const observations = 'Проверка S-0043: обнаружено отклонение F05.'
+  const limitations = `${missingInstruction} Передайте результат проверки: отклонение F05 на двигателе ЯМЗ-236М2.`
+  const answer: AgentAnswer = {
+    kind: 'diagnostic', status: 'not_found', sections: { observations, limitations },
+    citations: [], refusal_reason: 'insufficient_data',
+  }
+  if (source === 'поток') {
+    openPage({ chat: chatEvents({ event: 'answer', data: answer }) })
+    await ask('Подготовь черновик заявки.')
+  } else {
+    openPage({ getChatMessages: vi.fn().mockResolvedValue([
+      { role: 'agent', text: limitations, answer, created_at: latest.checked_at },
+    ]) })
+  }
+
+  const message = within(await screen.findByRole('article', { name: 'Агент' }))
+  expect(message.getByRole('button', { name: 'В руководстве нет ответа' })).toBeTruthy()
+  expect(message.getByRole('heading', { name: 'Наблюдения' })).toBeTruthy()
+  expect(message.getByText(observations)).toBeTruthy()
+  expect(message.getByRole('heading', { name: 'Ограничения' })).toBeTruthy()
+  expect(message.getByText(limitations)).toBeTruthy()
+  expect(message.queryByText(/Данных недостаточно/)).toBeNull()
+})
+
 test.each([{}, { answer: ' \n ' }])('показывает запасной отказ по руководству с моделью двигателя (%j)', async (sections) => {
   openPage({ chat: chatEvents({ event: 'answer', data: { ...directAnswer, citations: [], sections, refusal_reason: 'low_relevance' } }) })
   await ask('Есть ли такая операция в руководстве?')
@@ -1275,7 +1420,7 @@ test('сохраняет снятие и возврат детали через 
   expect(check.checked).toBe(false)
   expect(check.disabled).toBe(true)
   expect(send.disabled).toBe(true)
-  expect(within(card).getByRole<HTMLSelectElement>('combobox', { name: 'Срочность' }).disabled).toBe(true)
+  expect(within(card).getAllByRole<HTMLInputElement>('radio').every((radio) => radio.disabled)).toBe(true)
   fireEvent.click(send)
   expect(api.confirmTicketDraft).not.toHaveBeenCalled()
   finishUpdate(Response.json({
@@ -1378,11 +1523,15 @@ test('смена срочности сохраняет новую ревизию
     ...draft, parts_ui: [], payload: { ...draft.payload, spare_parts: [] },
   })
 
-  const urgency = within(card).getByRole<HTMLSelectElement>('combobox', { name: 'Срочность' })
+  const urgency = within(within(card).getByRole('group', { name: 'Срочность' }))
+  const medium = urgency.getByRole<HTMLInputElement>('radio', { name: 'Средняя' })
+  const high = urgency.getByRole<HTMLInputElement>('radio', { name: 'Высокая' })
   const send = within(card).getByRole<HTMLButtonElement>('button', { name: confirmLabel })
-  expect(Array.from(urgency.options, ({ value }) => value)).toEqual(['low', 'medium', 'high'])
+  expect(urgency.getAllByRole<HTMLInputElement>('radio').map(({ value }) => value)).toEqual(['low', 'medium', 'high'])
+  expect(urgency.getByText('Дефектовка до выпуска в рейс')).toBeTruthy()
+  expect(within(high.closest('label')!).getByText('Рекомендована')).toBeTruthy()
   expect(within(card).getByText('По руководству не требуются / уточнить при дефектовке')).toBeTruthy()
-  fireEvent.change(urgency, { target: { value: 'medium' } })
+  fireEvent.click(medium)
   expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/tickets/drafts/draft-1', expect.objectContaining({
     method: 'PATCH', body: JSON.stringify({ revision: 1, urgency_override: 'medium' }),
   }))
@@ -1391,7 +1540,11 @@ test('смена срочности сохраняет новую ревизию
   finishUpdate(Response.json({ ...draft, revision: 2, urgency: 'medium', parts_ui: [], payload: { ...draft.payload, urgency: 'medium', spare_parts: [] } }))
 
   await within(card).findByText('Срочность изменена. Проверьте и подтвердите заявку.')
-  expect(urgency.value).toBe('medium')
+  expect(medium.checked).toBe(true)
+  expect(urgency.getByText('Дефектовка на ближайшем ТО, машина работает под наблюдением')).toBeTruthy()
+  expect(urgency.queryByText('Дефектовка до выпуска в рейс')).toBeNull()
+  expect(within(high.closest('label')!).getByText('Рекомендована')).toBeTruthy()
+  expect(within(medium.closest('label')!).queryByText('Рекомендована')).toBeNull()
   expect(send.disabled).toBe(false)
   expect(fetcher).toHaveBeenCalledTimes(1)
   fireEvent.click(send)
@@ -1399,6 +1552,15 @@ test('смена срочности сохраняет новую ревизию
     method: 'POST', body: JSON.stringify({ revision: 2 }),
   }))
   expect(await screen.findByText('Заявка TKT-0001 создана')).toBeTruthy()
+  expect(within(card).getByText('ПРИНЯТО ТОиР')).toBeTruthy()
+})
+
+test('поясняет выбранную низкую срочность', async () => {
+  const { card } = await reviewTicket({}, { ...draft, urgency: 'low', payload: { ...draft.payload, urgency: 'low' } })
+  const urgency = within(within(card).getByRole('group', { name: 'Срочность' }))
+
+  expect(urgency.getByRole<HTMLInputElement>('radio', { name: 'Низкая' }).checked).toBe(true)
+  expect(urgency.getByText('Узел проверяется на следующей проверке')).toBeTruthy()
 })
 
 test('после failed показывает ошибку и требует подготовить и подтвердить новую ревизию', async () => {
@@ -1433,6 +1595,16 @@ test('502 при перепроверке оставляет черновик д
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(api.getSessionState).toHaveBeenLastCalledWith({ vehicle_id: vehicle.vehicle_id, session_id: latest.session_id })
   expect(vi.mocked(api.getSessionState).mock.invocationCallOrder.at(-1)).toBeGreaterThan(fetcher.mock.invocationCallOrder[0])
+})
+
+test('422 при подтверждении заявки показывает причину отказа сервера', async () => {
+  const detail = `${missingInstruction} Передайте результат проверки: отклонение F02 на двигателе ЯМЗ-236М2.`
+  const fetcher = vi.fn(async () => Response.json({ detail }, { status: 422 }))
+  const { card } = await reviewTicket({ confirmTicketDraft: createMechanicApi(fetcher).confirmTicketDraft })
+  fireEvent.click(within(card).getByRole('button', { name: confirmLabel }))
+
+  expect((await within(card).findByRole('alert')).textContent).toBe(detail)
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/tickets/drafts/draft-1/confirm', expect.objectContaining({ method: 'POST' }))
 })
 
 test.each([new TypeError(), new ApiError(502, 'Bad Gateway')])('при потере ответа (%s) читает снимок и показывает созданную заявку без повторного POST', async (error) => {
@@ -1499,7 +1671,7 @@ test.each([
   fireEvent.click(within(card).getByRole('button', { name: confirmLabel }))
   expect((await within(card).findByRole('alert')).textContent).toBe('Результат отправки неизвестен, проверьте в ТОиР')
   expect(within(card).queryByRole('button', { name: confirmLabel })).toBeNull()
-  expect(within(card).getByRole<HTMLSelectElement>('combobox', { name: 'Срочность' }).disabled).toBe(true)
+  expect(within(card).getAllByRole<HTMLInputElement>('radio').every((radio) => radio.disabled)).toBe(true)
 
   const selection = screen.getByRole('combobox', { name: 'Проверка' })
   fireEvent.change(selection, { target: { value: 'S-0042' } })
