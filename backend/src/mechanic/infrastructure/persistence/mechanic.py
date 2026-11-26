@@ -15,10 +15,12 @@ from mechanic.application.records import (
     StoredDraft,
     StoredMessage,
     StoredTicket,
+    TicketHistoryEntry,
     answer_text,
 )
 from mechanic.domain.models import Diagnosis, Evidence, TicketDraft, TicketRequest
 from mechanic.infrastructure.persistence.database import Database, append_audit
+from mechanic.infrastructure.persistence.privacy import mask_question
 
 _EVIDENCE = TypeAdapter(tuple[Evidence, ...])
 _INSPECTION_SQL = """
@@ -95,6 +97,7 @@ class SQLiteMechanicStore:
         answer: dict[str, JsonValue] | None,
         details: Mapping[str, JsonValue],
     ) -> None:
+        question = mask_question(question)
         with self._database.connect() as conn:
             audit_id = append_audit(
                 conn,
@@ -392,6 +395,24 @@ class SQLiteMechanicStore:
                 },
             )
 
+    def list_ticket_history(self, vehicle_id: str) -> tuple[TicketHistoryEntry, ...]:
+        with self._database.connect() as conn:
+            self._recover_stale_sending(conn)
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT d.draft_id, t.ticket_id, d.session_id, d.state,
+                    json_extract(d.payload, '$.anomaly_type') AS anomaly_type,
+                    COALESCE(t.created_at, d.created_at) AS created_at
+                FROM ticket_drafts AS d
+                LEFT JOIN tickets AS t ON t.draft_id = d.draft_id
+                WHERE json_extract(d.payload, '$.vehicle_id') = ?
+                ORDER BY created_at, d.rowid
+                """,
+                (vehicle_id,),
+            ).fetchall()
+        return tuple(TicketHistoryEntry.model_validate(dict(row)) for row in rows)
+
     def list_tickets(self, vehicle_id: str | None = None) -> tuple[StoredTicket, ...]:
         sql = "SELECT ticket_id, draft_id, payload, created_by, created_at FROM tickets"
         if vehicle_id is not None:
@@ -412,19 +433,36 @@ class SQLiteMechanicStore:
             for ticket_id, draft_id, payload, created_by, created_at in rows
         )
 
-    def list_audit(self, *, limit: int) -> tuple[AuditEntry, ...]:
+    def list_audit(
+        self,
+        *,
+        limit: int,
+        offset: int = 0,
+        vehicle_id: str | None = None,
+        event: str | None = None,
+    ) -> tuple[AuditEntry, ...]:
+        filters: list[str] = []
+        parameters: list[str | int] = []
+        if vehicle_id is not None:
+            filters.append("json_extract(a.details, '$.vehicle_id') = ?")
+            parameters.append(vehicle_id)
+        if event is not None:
+            filters.append("a.event = ?")
+            parameters.append(event)
+        where = "WHERE " + " AND ".join(filters) if filters else ""
         with self._database.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT a.id, a.ts, a.login, a.event,
                     CASE WHEN t.ticket_id IS NULL THEN a.details
                          ELSE json_set(a.details, '$.ticket_id', t.ticket_id) END
                 FROM audit_log AS a
                 LEFT JOIN tickets AS t
                     ON a.event = 'agent_turn' AND t.draft_id = json_extract(a.details, '$.draft_id')
-                ORDER BY a.id DESC LIMIT ?
+                {where}
+                ORDER BY a.id DESC LIMIT ? OFFSET ?
                 """,
-                (limit,),
+                (*parameters, limit, offset),
             ).fetchall()
         return tuple(
             AuditEntry(

@@ -11,9 +11,11 @@ from mechanic.application.errors import ExternalServiceError
 from mechanic.application.records import (
     AuditEntry,
     CheckContext,
+    PartsOffer,
     StoredDraft,
     StoredMessage,
     StoredTicket,
+    TicketHistoryEntry,
 )
 from mechanic.domain.models import (
     Diagnosis,
@@ -29,6 +31,12 @@ from mechanic.domain.models import (
 
 class DiagnosticsPort(Protocol):
     async def diagnose(self, vehicle_id: str, session_id: str) -> Diagnosis: ...
+
+
+class PartsSearchPort(Protocol):
+    async def search(self, query: str) -> Sequence[PartsOffer]:
+        """Ищет предложения. При недоступности поднимает ExternalServiceError."""
+        ...
 
 
 class PageRendererPort(Protocol):
@@ -131,7 +139,16 @@ class MechanicStore(Protocol):
         self, vehicle_id: str | None = None
     ) -> tuple[StoredTicket, ...]: ...
 
-    def list_audit(self, *, limit: int) -> tuple[AuditEntry, ...]: ...
+    def list_ticket_history(self, vehicle_id: str) -> tuple[TicketHistoryEntry, ...]: ...
+
+    def list_audit(
+        self,
+        *,
+        limit: int,
+        offset: int = 0,
+        vehicle_id: str | None = None,
+        event: str | None = None,
+    ) -> tuple[AuditEntry, ...]: ...
 
 
 @dataclass(frozen=True, slots=True)

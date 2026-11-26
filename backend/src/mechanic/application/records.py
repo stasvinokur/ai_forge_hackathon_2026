@@ -10,6 +10,7 @@ from mechanic.domain.models import (
     Evidence,
     TicketDraft,
     TicketRequest,
+    TicketState,
     Urgency,
     Verdict,
 )
@@ -55,11 +56,32 @@ class StoredTicket(BaseModel, frozen=True):
     created_at: AwareDatetime
 
 
+class TicketHistoryEntry(BaseModel, frozen=True):
+    draft_id: str
+    ticket_id: str | None
+    session_id: str
+    anomaly_type: str
+    state: TicketState
+    created_at: AwareDatetime
+
+
 class StoredMessage(BaseModel, frozen=True):
     role: Literal["user", "agent"]
     text: str
     answer: dict[str, JsonValue] | None = None
     created_at: AwareDatetime
+
+
+class PartsOffer(BaseModel, frozen=True):
+    title: str
+    url: str
+    domain: str
+    snippet: str
+
+
+class PartsOffers(BaseModel, frozen=True):
+    designation: str
+    offers: tuple[PartsOffer, ...]
 
 
 class AuditEntry(BaseModel, frozen=True):

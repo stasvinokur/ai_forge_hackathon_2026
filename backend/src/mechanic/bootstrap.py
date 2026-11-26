@@ -12,6 +12,8 @@ from mechanic.application.agent import Agent, RefusalPolicy
 from mechanic.application.ports import (
     DiagnosticsPort,
     LLMPort,
+    MechanicStore,
+    PartsSearchPort,
     PasswordHasher,
     VehicleRepo,
 )
@@ -33,6 +35,7 @@ from mechanic.infrastructure.config_files import (
 )
 from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
 from mechanic.infrastructure.http.ml import MlHttpClient
+from mechanic.infrastructure.http.searxng import SearxngPartsSearch
 from mechanic.infrastructure.http.toir import ToirHttpClient
 from mechanic.infrastructure.llm.ollama import OllamaOpenAICompatLLM
 from mechanic.infrastructure.manual_pages import IndexedManualPages
@@ -55,7 +58,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def _agent_resources(
     settings: Settings, llm: LLMPort | None = None
-) -> AsyncIterator[tuple[LLMPort, OllamaEmbeddings]]:
+) -> AsyncIterator[tuple[LLMPort, OllamaEmbeddings, PartsSearchPort | None]]:
     async with AsyncExitStack() as stack:
         if llm is None:
             llm = await stack.enter_async_context(
@@ -65,7 +68,19 @@ async def _agent_resources(
         yield (
             llm,
             OllamaEmbeddings(client, settings.embed_base_url, settings.embed_model),
+            SearxngPartsSearch(client, settings.searxng_url)
+            if settings.parts_search_enabled
+            else None,
         )
+
+
+def build_refusal_policy(settings: Settings) -> RefusalPolicy:
+    if not settings.refusal_score_enabled:
+        return RefusalPolicy()
+    return RefusalPolicy(
+        min_bm25_score=settings.refusal_min_bm25_score,
+        min_cosine_similarity=settings.refusal_min_cosine_similarity,
+    )
 
 
 def _assemble_agent(
@@ -76,7 +91,10 @@ def _assemble_agent(
     applicability: ApplicabilityMatrix,
     thresholds: TriageThresholds,
     urgency_rules: Mapping[str, UrgencyRule],
-    refusal_policy: RefusalPolicy | None = None,
+    refusal_policy: RefusalPolicy,
+    *,
+    parts_search: PartsSearchPort | None = None,
+    store: MechanicStore | None = None,
 ) -> Agent:
     index = DEFAULT_CONFIG_DIR.parent / "data" / "index"
     manuals = DEFAULT_CONFIG_DIR / "manuals.yaml"
@@ -94,6 +112,8 @@ def _assemble_agent(
         urgency_rules=urgency_rules,
         norms=load_norms(),
         refusal_policy=refusal_policy,
+        parts_search=parts_search,
+        store=store,
     )
 
 
@@ -103,7 +123,7 @@ async def build_agent(
 ) -> AsyncIterator[Agent]:
     async with (
         httpx.AsyncClient(base_url=settings.mock_ml_url) as ml_client,
-        _agent_resources(settings) as (llm, embedder),
+        _agent_resources(settings) as (llm, embedder, parts_search),
     ):
         yield _assemble_agent(
             JsonVehicleRepo(settings.vehicles_path),
@@ -113,7 +133,10 @@ async def build_agent(
             load_applicability(),
             load_triage(),
             load_urgency(),
-            refusal_policy,
+            refusal_policy
+            if refusal_policy is not None
+            else build_refusal_policy(settings),
+            parts_search=parts_search,
         )
 
 
@@ -176,7 +199,7 @@ def build_app(
             httpx.AsyncClient(
                 base_url=config.mock_toir_url, transport=toir_transport
             ) as toir_client,
-            _agent_resources(config, llm) as (chat_model, embedder),
+            _agent_resources(config, llm) as (chat_model, embedder, parts_search),
         ):
             diagnostics = MlHttpClient(ml_client)
             app.state.mechanic = MechanicService(
@@ -190,6 +213,9 @@ def build_app(
                     applicability,
                     thresholds,
                     urgency_rules,
+                    build_refusal_policy(config),
+                    parts_search=parts_search,
+                    store=mechanic_store,
                 ),
                 toir=ToirHttpClient(toir_client),
                 store=mechanic_store,

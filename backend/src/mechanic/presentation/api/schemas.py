@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from mechanic.application.records import AuditEntry, StoredTicket
+from mechanic.application.records import AuditEntry, PartsOffers, StoredTicket
 from mechanic.application.use_cases.mechanic import VehicleHistory
 from mechanic.domain.models import (
     AnomalyCode,
@@ -199,6 +199,8 @@ class Answer(BaseModel):
     citations: tuple[Citation, ...]
     refusal_reason: str | None
     norms_conflict: tuple[NormConflictRow, ...] | None = None
+    parts_offers: tuple[PartsOffers, ...] | None = None
+    parts_search_notice: str | None = None
 
 
 class ChatMessage(BaseModel):

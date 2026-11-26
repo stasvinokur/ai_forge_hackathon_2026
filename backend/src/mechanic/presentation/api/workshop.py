@@ -36,6 +36,7 @@ from mechanic.presentation.api.schemas import (
 )
 
 _mechanic = Depends(require_role(Role.MECHANIC))
+_MAX_AUDIT_PAGE_PARAM = 2**63 - 1
 type OpenAPIResponses = dict[int | str, dict[str, Any]]
 
 _errors: OpenAPIResponses = {
@@ -251,6 +252,13 @@ def fleet(service: Service, engine_model: NonEmptyText | None = None) -> FleetRe
 
 @chief_router.get("/audit", summary="Журнал аудита")
 def audit(
-    service: Service, limit: Annotated[int, Query(ge=1)] = 100
+    service: Service,
+    vehicle_id: str | None = None,
+    event: str | None = None,
+    offset: Annotated[int, Query(ge=0, le=_MAX_AUDIT_PAGE_PARAM)] = 0,
+    limit: Annotated[int, Query(ge=1, le=_MAX_AUDIT_PAGE_PARAM)] = 100,
 ) -> list[AuditRecord]:
-    return [AuditRecord.from_entry(entry) for entry in service.audit_list(limit=limit)]
+    entries = service.audit_list(
+        limit=limit, offset=offset, vehicle_id=vehicle_id, event=event
+    )
+    return [AuditRecord.from_entry(entry) for entry in entries]

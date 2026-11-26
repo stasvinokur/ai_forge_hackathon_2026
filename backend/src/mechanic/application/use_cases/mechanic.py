@@ -261,6 +261,7 @@ class MechanicService:
         tools: list[JsonValue] = []
         evidence: list[JsonValue] = []
         answer: dict[str, JsonValue] | None = None
+        parts_offers: dict[str, JsonValue] = {}
         done: AgentEvent | None = None
         usage: LLMUsage | None = None
         draft_id: JsonValue = None
@@ -313,8 +314,17 @@ class MechanicService:
                             "ticket_draft",
                             self.draft_view(draft).model_dump(mode="json"),
                         )
+                    elif event.event == "parts_offers":
+                        designation = event.data["designation"]
+                        assert isinstance(designation, str)
+                        parts_offers[designation] = event.data
                     elif event.event == "answer":
                         answer = event.data
+                        if parts_offers:
+                            answer = {
+                                **answer,
+                                "parts_offers": list(parts_offers.values()),
+                            }
                         citations = answer.get("citations")
                         if isinstance(citations, list):
                             evidence.extend(
@@ -557,10 +567,21 @@ class MechanicService:
             counts[item.triage.status] += 1
         return FleetOverview(vehicles=tuple(items), counts=counts)
 
-    def audit_list(self, *, limit: int = 100) -> tuple[AuditEntry, ...]:
+    def audit_list(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        vehicle_id: str | None = None,
+        event: str | None = None,
+    ) -> tuple[AuditEntry, ...]:
         if limit < 1:
             raise ValueError("Количество записей журнала должно быть положительным.")
-        return self._store.list_audit(limit=limit)
+        if offset < 0:
+            raise ValueError("Смещение в журнале должно быть неотрицательным.")
+        return self._store.list_audit(
+            limit=limit, offset=offset, vehicle_id=vehicle_id, event=event
+        )
 
 
 def _repeat_codes(vehicle: Vehicle) -> tuple[AnomalyCode, ...]:

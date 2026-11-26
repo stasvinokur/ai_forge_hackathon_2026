@@ -15,6 +15,13 @@ from mechanic.domain.models import NonEmptyText, Role, User
 from mechanic.presentation.api.rate_limit import LoginRateLimiter
 
 SESSION_COOKIE = "mechanic_session"
+CONSENT_TEXT = (
+    "Система обрабатывает ваш логин и роль для входа и учёта действий. "
+    "Вопросы к помощнику сохраняются в журнале и в истории машины. "
+    "Журнал доступен главному механику, а история чата по машине — всей бригаде. "
+    "Для работы в системе подтвердите согласие на обработку этих данных "
+    "в соответствии с Федеральным законом № 152-ФЗ «О персональных данных»."
+)
 
 
 class LoginRequest(BaseModel):
@@ -155,7 +162,11 @@ def me(user: CurrentUser, response: Response, auth: Auth) -> AuthUser:
     return _user_response(user, auth, response)
 
 
-@router.post("/consent", summary="Зафиксировать согласие на обработку данных")
+@router.post(
+    "/consent",
+    summary="Зафиксировать согласие на обработку данных",
+    description=CONSENT_TEXT,
+)
 def consent(
     body: ConsentRequest,
     user: CurrentUser,

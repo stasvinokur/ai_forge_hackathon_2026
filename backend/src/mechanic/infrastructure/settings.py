@@ -1,8 +1,9 @@
 """Настройки бэкенда из окружения и корневого .env."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -33,6 +34,9 @@ class Settings(BaseSettings):
 
     embed_base_url: str = "http://localhost:11434"
     embed_model: str = "bge-m3"
+    refusal_score_enabled: bool = True
+    refusal_min_bm25_score: float = Field(default=3.5, ge=0, allow_inf_nan=False)
+    refusal_min_cosine_similarity: float = Field(default=0.55, ge=-1, le=1)
 
     searxng_url: str | None = None
     parts_search_enabled: bool = False
@@ -43,6 +47,28 @@ class Settings(BaseSettings):
     mechanic_password: SecretStr | None = None
     chief_login: str | None = None
     chief_password: SecretStr | None = None
+
+    @field_validator("searxng_url")
+    @classmethod
+    def validate_searxng_url(cls, url: str | None) -> str | None:
+        if url is None:
+            return None
+        if any(char.isspace() or ord(char) < 32 or char in "\\\x7f" for char in url):
+            raise ValueError("SEARXNG_URL должен быть адресом HTTP(S).")
+        try:
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme in ("http", "https")
+                and parsed.hostname
+                and parsed.port != 0
+                and "@" not in parsed.netloc
+                and not parsed.query
+                and not parsed.fragment
+            ):
+                return url
+        except ValueError:
+            pass
+        raise ValueError("SEARXNG_URL должен быть адресом HTTP(S).")
 
     @field_validator("auth_secret")
     @classmethod

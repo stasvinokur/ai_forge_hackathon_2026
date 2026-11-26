@@ -9,6 +9,8 @@ from time import monotonic, sleep
 
 from pydantic import JsonValue
 
+from mechanic.infrastructure.persistence.privacy import mask_question
+
 _BUSY_TIMEOUT_SECONDS = 5
 
 # Номер версии соответствует позиции миграции, начиная с 1.
@@ -124,6 +126,22 @@ _MIGRATIONS = (
         )
         """,
     ),
+    (
+        """
+        UPDATE audit_log
+        SET details = json_set(details, '$.question', mask_question(details ->> '$.question'))
+        WHERE event = 'agent_turn' AND json_type(details, '$.question') = 'text'
+        """,
+        """
+        UPDATE chat_messages
+        SET content = json_quote(mask_question(content ->> '$'))
+        WHERE role = 'user' AND json_type(content) = 'text'
+        """,
+        """
+        CREATE INDEX audit_vehicle ON audit_log (json_extract(details, '$.vehicle_id'), id)
+        """,
+        "CREATE INDEX audit_event ON audit_log (event, id)",
+    ),
 )
 
 
@@ -180,6 +198,7 @@ class Database:
             current_version = conn.execute("PRAGMA user_version").fetchone()[0]
             if not 0 <= current_version <= len(_MIGRATIONS):
                 raise RuntimeError("Версия схемы SQLite не поддерживается.")
+            conn.create_function("mask_question", 1, mask_question, deterministic=True)
             for version, statements in enumerate(
                 _MIGRATIONS[current_version:], current_version + 1
             ):
