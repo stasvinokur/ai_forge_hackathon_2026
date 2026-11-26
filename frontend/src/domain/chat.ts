@@ -19,6 +19,7 @@ export interface ChatTurn {
 export interface CitationTarget {
   citation: CitationPage
   highlight?: string
+  excerpt?: string
 }
 
 const diagnosticSections = [
@@ -30,27 +31,37 @@ const diagnosticSections = [
 
 export function presentAnswer(answer: AgentAnswer, engine: string) {
   const { sections } = answer
+  const hasNormsConflict = !!answer.norms_conflict?.length
+  const answerText = sectionText(sections.answer, hasNormsConflict)
   const refusal = answer.refusal_reason
-    ? sections.answer?.trim() || fallbackRefusalMessage(answer.refusal_reason, engine)
+    ? answerText || fallbackRefusalMessage(answer.refusal_reason, engine)
     : undefined
   const details = !refusal && answer.kind === 'diagnostic'
     ? diagnosticSections.flatMap(({ key, title, checklist }) => {
         const section = sections[key]
-        const content = typeof section === 'string' ? section.trim() : section
+        const content = typeof section === 'string' ? sectionText(section, hasNormsConflict) : section
         return content && (typeof content === 'string' || content.steps.length) ? [{ title, checklist, content }] : []
       })
     : []
-  const sources = uniqueCitationPages(answer.citations)
-  const direct = refusal ? undefined : sections.answer?.trim()
+  const direct = refusal ? undefined : answerText
   const hasCitedSteps = typeof sections.checks === 'object' || typeof sections.repair === 'object'
   const evidenceText = [sections.answer, sections.checks, sections.repair, sections.observations, sections.hypotheses]
     .filter((section): section is string => typeof section === 'string').join('\n')
+  const highlight = hasCitedSteps ? undefined : pageHighlight(evidenceText)
+  const sources = uniqueCitationPages(answer.citations).map((citation) => citationTarget(citation, highlight))
 
   return {
     direct, refusal, details, sources,
-    highlight: hasCitedSteps ? undefined : pageHighlight(evidenceText),
-    limitations: refusal ? undefined : sections.limitations?.trim(),
+    limitations: refusal ? undefined : sectionText(sections.limitations, hasNormsConflict),
   }
+}
+
+function sectionText(section: string | undefined, hasNormsConflict: boolean): string | undefined {
+  if (!hasNormsConflict) return section?.trim()
+  return section?.split(/\r?\n/).filter((line) => {
+    const trimmed = line.trim()
+    return !trimmed.startsWith('|') || !trimmed.endsWith('|')
+  }).join('\n').trim()
 }
 
 function fallbackRefusalMessage(reason: string, engine: string): string {
@@ -74,12 +85,25 @@ export function formatCitation({ designation, pdf_page }: CitationPage): string 
   return `${designation}, стр. ${pdf_page}`
 }
 
+export function citationTarget(
+  { doc_id, designation, pdf_page, excerpt }: CitationPage & { excerpt?: string },
+  fallbackHighlight?: string,
+): CitationTarget {
+  const sourceExcerpt = excerpt?.trim() ? excerpt : undefined
+  return { citation: { doc_id, designation, pdf_page }, highlight: sourceExcerpt ?? fallbackHighlight, excerpt: sourceExcerpt }
+}
+
 export function citationPageKey({ doc_id, pdf_page }: CitationPage): string {
   return `${doc_id}:${pdf_page}`
 }
 
 function uniqueCitationPages(citations: Citation[]): Citation[] {
-  return [...new Map(citations.map((citation) => [citationPageKey(citation), citation])).values()]
+  const pages = new Map<string, Citation>()
+  for (const citation of citations) {
+    const key = citationPageKey(citation)
+    if (citation.excerpt?.trim() || !pages.get(key)?.excerpt?.trim()) pages.set(key, citation)
+  }
+  return [...pages.values()]
 }
 
 function pageHighlight(text: string): string | undefined {

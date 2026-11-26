@@ -4,6 +4,7 @@ import { usePdfPage } from '../../../application/pdfPage'
 import type { MechanicApi } from '../../../application/ports'
 import { formatCitation } from '../../../domain/chat'
 import type { CitationTarget } from '../../../domain/chat'
+import { adjacentPdfPage, highlightNotice } from '../../../domain/pdfPage'
 
 const fit = 100
 const maxZoom = 300
@@ -12,7 +13,7 @@ const zoomStep = 25
 type Point = { clientX: number; clientY: number }
 type Gesture =
   | { kind: 'pinch'; distance: number; zoom: number }
-  | { kind: 'swipe'; start: Point }
+  | { kind: 'swipe'; start: Point; canTurn: boolean; canDismiss: boolean }
 
 function distance(first: Point, second: Point) {
   return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY)
@@ -27,12 +28,24 @@ export function PdfPageModal({ api, target, close }: { api: MechanicApi; target:
   const header = useRef<HTMLElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
+  const [pdfPage, setPdfPage] = useState(target.citation.pdf_page)
+  const [showExcerpt, setShowExcerpt] = useState(false)
   const [zoom, setZoom] = useState(fit)
   const [imageFailed, setImageFailed] = useState(false)
-  const page = usePdfPage(api, target)
-  const title = formatCitation(target.citation)
-  const url = page && 'url' in page ? page.url : undefined
-  const error = page && 'error' in page ? page.error : imageFailed ? 'Не удалось открыть изображение страницы.' : undefined
+  const neighboring = pdfPage !== target.citation.pdf_page
+  const citation = { ...target.citation, pdf_page: pdfPage }
+  const { excerpt, highlight } = target
+  const page = usePdfPage(api, { citation, highlight: neighboring ? undefined : highlight }, neighboring)
+  const title = formatCitation(citation)
+  const excerptSource = neighboring
+    ? `${target.citation.designation}, выдержка со стр. ${target.citation.pdf_page}`
+    : title
+  const image = page && 'url' in page ? page : undefined
+  const failure = page && 'error' in page ? page : undefined
+  const error = failure?.error ?? (imageFailed ? 'Не удалось открыть изображение страницы.' : undefined)
+  const notice = highlightNotice(image?.highlightStatus, Boolean(excerpt))
+  const previous = adjacentPdfPage(pdfPage, -1)
+  const next = failure?.outOfRange && pdfPage > target.citation.pdf_page ? undefined : adjacentPdfPage(pdfPage, 1)
 
   useEffect(() => {
     const element = dialog.current
@@ -45,16 +58,33 @@ export function PdfPageModal({ api, target, close }: { api: MechanicApi; target:
     close()
   }
 
+  function goTo(pageNumber: number | undefined) {
+    if (pageNumber === undefined) return
+    setPdfPage(pageNumber)
+    setShowExcerpt(false)
+    setZoom(fit)
+    setImageFailed(false)
+    if (viewport.current) {
+      viewport.current.scrollTop = 0
+      viewport.current.scrollLeft = 0
+    }
+  }
+
   function startGesture(event: TouchEvent<HTMLDialogElement>) {
     const [first, second] = Array.from(event.touches)
     const touched = event.target as HTMLElement
-    if (first && second && url && viewport.current?.contains(touched)) {
+    const inHeader = header.current?.contains(touched)
+    const inViewport = viewport.current?.contains(touched)
+    if (first && second && image && !error && !showExcerpt && inViewport) {
       gesture.current = { kind: 'pinch', distance: distance(first, second), zoom }
-    } else if (first && !second && !touched.closest('button') &&
-      (header.current?.contains(touched) || (zoom === fit && viewport.current?.scrollTop === 0))) {
-      gesture.current = { kind: 'swipe', start: { clientX: first.clientX, clientY: first.clientY } }
-    } else {
-      gesture.current = null
+      return
+    }
+    gesture.current = null
+    if (!first || second || touched.closest('button')) return
+    const canTurn = !!inHeader || (!!inViewport && !showExcerpt && zoom === fit)
+    const canDismiss = !!inHeader || (!!inViewport && (showExcerpt || zoom === fit) && viewport.current?.scrollTop === 0)
+    if (canTurn || canDismiss) {
+      gesture.current = { kind: 'swipe', start: { clientX: first.clientX, clientY: first.clientY }, canTurn, canDismiss }
     }
   }
 
@@ -69,8 +99,10 @@ export function PdfPageModal({ api, target, close }: { api: MechanicApi; target:
     gesture.current = null
     const end = event.changedTouches[0]
     if (current?.kind !== 'swipe' || !end) return
-    const down = end.clientY - current.start.clientY
-    if (down > 64 && down > Math.abs(end.clientX - current.start.clientX)) dismiss()
+    const dx = end.clientX - current.start.clientX
+    const dy = end.clientY - current.start.clientY
+    if (current.canDismiss && dy > 64 && dy > Math.abs(dx)) dismiss()
+    if (current.canTurn && Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy)) goTo(dx < 0 ? next : previous)
   }
 
   return (
@@ -91,7 +123,23 @@ export function PdfPageModal({ api, target, close }: { api: MechanicApi; target:
             <h2 id="pdf-page-title" className="font-semibold wrap-anywhere">{title}</h2>
             <button type="button" className="secondary-button shrink-0 px-3" onClick={dismiss}>Закрыть</button>
           </div>
-          {url && !error && (
+          <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Соседние страницы">
+            {previous !== undefined && (
+              <button type="button" className="secondary-button px-3 text-sm" onClick={() => goTo(previous)}>‹ стр. {previous}</button>
+            )}
+            {next !== undefined && (
+              <button type="button" className="secondary-button ml-auto px-3 text-sm" onClick={() => goTo(next)}>стр. {next} ›</button>
+            )}
+          </div>
+          {excerpt && (
+            <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="Вид первоисточника">
+              <button type="button" className="secondary-button px-2 text-sm aria-pressed:border-sky-300 aria-pressed:bg-sky-950"
+                aria-pressed={!showExcerpt} onClick={() => setShowExcerpt(false)}>Страница PDF</button>
+              <button type="button" className="secondary-button px-2 text-sm aria-pressed:border-sky-300 aria-pressed:bg-sky-950"
+                aria-pressed={showExcerpt} onClick={() => setShowExcerpt(true)}>Текст фрагмента · {excerptSource}</button>
+            </div>
+          )}
+          {image && !error && !showExcerpt && (
             <div className="mt-2 flex items-center gap-2" role="group" aria-label="Масштаб страницы">
               <button type="button" className="secondary-button px-2" aria-label="Уменьшить масштаб" disabled={zoom <= fit}
                 onClick={() => setZoom((value) => clampZoom(value - zoomStep))}>−</button>
@@ -100,16 +148,16 @@ export function PdfPageModal({ api, target, close }: { api: MechanicApi; target:
                 onClick={() => setZoom((value) => clampZoom(value + zoomStep))}>+</button>
             </div>
           )}
-          {target.citation.excerpt && (
-            <p className="mt-2 text-sm leading-snug wrap-anywhere">
-              <mark className="bg-amber-200 text-slate-950">{target.citation.excerpt}</mark>
-            </p>
-          )}
+          {notice && <p role="status" className="mt-2 rounded-lg bg-amber-950 px-3 py-2 text-sm text-amber-200">{notice}</p>}
         </header>
-        <div ref={viewport} className="touch-pan-x touch-pan-y overflow-auto overscroll-contain bg-slate-900">
-          {error ? <p role="alert" className="p-4 text-amber-200">{error}</p> : url ? (
+        <div ref={viewport} className={`touch-pan-y overflow-auto overscroll-contain bg-slate-900 ${!showExcerpt && zoom > fit ? 'touch-pan-x' : ''}`}>
+          {showExcerpt && excerpt ? (
+            <p className="p-4 leading-relaxed whitespace-pre-wrap wrap-anywhere">
+              <mark className="bg-amber-200 text-slate-950">{excerpt}</mark>
+            </p>
+          ) : error ? <p role="alert" className="p-4 text-amber-200">{error}</p> : image ? (
             <img
-              src={url}
+              src={image.url}
               alt={`Страница руководства ${title}`}
               className="block h-auto max-w-none"
               style={{ width: `${zoom}%` }}

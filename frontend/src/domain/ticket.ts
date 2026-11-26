@@ -2,6 +2,17 @@ export type Urgency = 'low' | 'medium' | 'high'
 
 export type TicketState = 'draft' | 'approved' | 'sending' | 'created' | 'failed' | 'unknown'
 
+export interface TicketPart {
+  designation: string
+  name: string | null
+  qty: number
+  doc_id: string
+  pdf_page: number
+  from_kit: boolean
+  selected: boolean
+  condition: string | null
+}
+
 export interface TicketDraft {
   draft_id: string
   revision: number
@@ -10,6 +21,7 @@ export interface TicketDraft {
   urgency: Urgency
   urgency_reason: string | null
   references_ui: { manual: string; pdf_page: number; doc_id: string }[]
+  parts_ui: TicketPart[]
   ticket_id?: string | null
   message?: string | null
   payload: {
@@ -56,4 +68,16 @@ export const unknownTicketMessage = 'Результат отправки неи�
 
 export function canSendTicket(state: TicketState): boolean {
   return state === 'draft' || state === 'approved'
+}
+
+export function canEditTicketParts(state: TicketState): boolean {
+  return state === 'draft'
+}
+
+export function toggleTicketPart(parts: readonly TicketPart[], designation: string): TicketPart[] {
+  return parts.map((part) => part.designation === designation ? { ...part, selected: !part.selected } : part)
+}
+
+export function selectedPartDesignations(parts: readonly TicketPart[]): string[] {
+  return parts.filter((part) => part.selected).map((part) => part.designation)
 }

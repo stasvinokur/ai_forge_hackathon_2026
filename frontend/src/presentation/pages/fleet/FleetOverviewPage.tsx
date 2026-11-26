@@ -1,8 +1,11 @@
 import { Link, useSearchParams } from 'react-router'
+import { useCosts } from '../../../application/costs'
 import { useFleet } from '../../../application/fleet'
 import type { MechanicApi } from '../../../application/ports'
 import { useTicketHistory } from '../../../application/tickets'
 import { useVehicleHistory } from '../../../application/vehicles'
+import { formatDelayCostChip, formatRubles, summarizeVehiclePartsCosts } from '../../../domain/costs'
+import type { VehiclePartsCost } from '../../../domain/costs'
 import type { FleetVehicle } from '../../../domain/fleet'
 import { triagePresentation } from '../../../domain/vehicle'
 import type { Triage } from '../../../domain/vehicle'
@@ -44,7 +47,7 @@ function RepeatCounts({ api, vehicle }: { api: MechanicApi; vehicle: FleetVehicl
   return <p>Повторы кодов · {repeats.join(', ') || 'нет'}</p>
 }
 
-function FleetVehicleRow({ api, vehicle }: { api: MechanicApi; vehicle: FleetVehicle }) {
+function FleetVehicleRow({ api, vehicle, partsCost }: { api: MechanicApi; vehicle: FleetVehicle; partsCost?: VehiclePartsCost }) {
   const triage = triagePresentation[vehicle.triage]
   return (
     <li className="panel grid gap-3 wrap-anywhere md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]">
@@ -67,7 +70,29 @@ function FleetVehicleRow({ api, vehicle }: { api: MechanicApi; vehicle: FleetVeh
       </div>
       <div className="grid min-w-0 content-start gap-1 text-sm text-slate-300">
         {vehicle.repeat_codes.length ? <RepeatCounts api={api} vehicle={vehicle} /> : <p>Повторы кодов · нет</p>}
-        {vehicle.has_ticket ? <TicketNumbers api={api} vehicleId={vehicle.vehicle_id} /> : <p>Заявок нет</p>}
+        {vehicle.has_ticket
+          ? <TicketNumbers api={api} vehicleId={vehicle.vehicle_id} />
+          : <p>{partsCost ? 'Заявок в ТОиР нет' : 'Заявок нет'}</p>}
+        {(partsCost || vehicle.delay_cost) && (
+          <div className="mt-1 flex min-w-0 flex-wrap items-start gap-2">
+            {partsCost && (
+              <p className="flex min-w-0 max-w-full flex-wrap items-baseline gap-x-2 rounded-md bg-slate-700 px-2 py-1 font-medium text-slate-100">
+                <span>≈ {formatRubles(partsCost.rubles)} детали</span>
+                {partsCost.hasReference && (
+                  <>
+                    <span aria-hidden="true" title="Сумма включает ориентиры ЕИС" className="text-amber-200">~</span>
+                    <span className="sr-only">Сумма включает ориентиры ЕИС</span>
+                  </>
+                )}
+              </p>
+            )}
+            {vehicle.delay_cost && (
+              <p className="min-w-0 max-w-full rounded-md bg-amber-950 px-2 py-1 font-medium text-amber-200 tabular-nums">
+                {formatDelayCostChip(vehicle.delay_cost)}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </li>
   )
@@ -79,6 +104,8 @@ export function FleetOverviewPage({ api }: { api: MechanicApi }) {
   const status = statuses.find((value) => value === filters.get('triage'))
   const allFleet = useFleet(api)
   const engineFleet = useFleet(api, engine, Boolean(engine))
+  const costs = useCosts(api)
+  const partsCosts = summarizeVehiclePartsCosts(costs.data?.tickets ?? [])
   const overview = engine ? engineFleet : allFleet
   const engines = [...new Set([
     ...(engine ? [engine] : []),
@@ -143,7 +170,9 @@ export function FleetOverviewPage({ api }: { api: MechanicApi }) {
             </div>
             {!vehicles.length && <p role="status" className="panel text-slate-300">Машины по выбранным фильтрам не найдены.</p>}
             <ol aria-labelledby="priority-list-title" className="grid min-w-0 gap-2">
-              {vehicles.map((vehicle) => <FleetVehicleRow key={vehicle.vehicle_id} api={api} vehicle={vehicle} />)}
+              {vehicles.map((vehicle) => (
+                <FleetVehicleRow key={vehicle.vehicle_id} api={api} vehicle={vehicle} partsCost={partsCosts.get(vehicle.vehicle_id)} />
+              ))}
             </ol>
           </section>
         </>

@@ -1,3 +1,4 @@
+import type { AnswerStatus } from './answerStatus'
 import type { TicketDraft } from './ticket'
 import type { CheckStatus, SignalQuality } from './vehicle'
 
@@ -20,11 +21,11 @@ export interface CitationPage {
   designation: string
   pdf_page: number
   doc_id: string
-  excerpt?: string
 }
 
 export interface Citation extends CitationPage {
   chunk_id: string
+  excerpt?: string
 }
 
 interface AnswerStep {
@@ -58,6 +59,8 @@ export interface AgentAnswer {
     Partial<Record<'checks' | 'repair', string | { steps: AnswerStep[] }>>
   citations: Citation[]
   refusal_reason: string | null
+  status?: AnswerStatus | null
+  nearest?: (CitationPage & { excerpt: string })[]
   norms_conflict?: NormConflictRow[] | null
   parts_offers?: PartsOffers[] | null
   parts_search_notice?: string | null

@@ -7,6 +7,7 @@ export function FleetLayout() {
     <>
       <nav aria-label="Панель главного механика" className="flex flex-wrap gap-1 border-b border-slate-700 pb-2">
         <NavLink to="/fleet" end className={navClass}>Сводка парка</NavLink>
+        <NavLink to="/fleet/costs" className={navClass}>Затраты</NavLink>
         <NavLink to="/fleet/audit" className={navClass}>Журнал агента</NavLink>
       </nav>
       <Outlet />

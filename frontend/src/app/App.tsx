@@ -10,6 +10,7 @@ import { UserMenu } from '../presentation/components/UserMenu'
 import { ConsentPage } from '../presentation/pages/common/ConsentPage'
 import { LoginPage } from '../presentation/pages/common/LoginPage'
 import { AuditLogPage } from '../presentation/pages/fleet/AuditLogPage'
+import { CostsPage } from '../presentation/pages/fleet/CostsPage'
 import { FleetLayout } from '../presentation/pages/fleet/FleetLayout'
 import { FleetOverviewPage } from '../presentation/pages/fleet/FleetOverviewPage'
 import { VehiclePage } from '../presentation/pages/mechanic/VehiclePage'
@@ -61,6 +62,7 @@ export function App({ api: providedApi }: { api?: MechanicApi }) {
               <Route element={<AuthGuard access="chief" />}>
                 <Route path="/fleet" element={<FleetLayout />}>
                   <Route index element={<FleetOverviewPage api={api} />} />
+                  <Route path="costs" element={<CostsPage api={api} />} />
                   <Route path="audit" element={<AuditLogPage api={api} />} />
                   <Route path=":vehicleId" element={(
                     <Suspense fallback={<p role="status">Загружаем карточку машины…</p>}>

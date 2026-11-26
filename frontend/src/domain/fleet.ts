@@ -1,10 +1,12 @@
 import type { Citation } from './agent'
+import type { FleetDelayCost } from './costs'
 import type { Triage, VehicleSummary } from './vehicle'
 
 export interface FleetVehicle extends VehicleSummary {
   reason: string
   repeat_codes: string[]
   has_ticket: boolean
+  delay_cost?: FleetDelayCost | null
 }
 
 export interface FleetOverview {

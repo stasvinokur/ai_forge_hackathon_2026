@@ -140,6 +140,7 @@
           "Вход и согласие"
         ],
         "summary": "Зафиксировать согласие на обработку данных",
+        "description": "Система обрабатывает ваш логин и роль для входа и учёта действий. Вопросы к помощнику сохраняются в журнале и в истории машины. Журнал доступен главному механику, а история чата по машине — всей бригаде. Для работы в системе подтвердите согласие на обработку этих данных в соответствии с Федеральным законом № 152-ФЗ «О персональных данных».",
         "operationId": "consent_api_auth_consent_post",
         "requestBody": {
           "content": {
@@ -168,6 +169,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ]
+      }
+    },
+    "/api/ready": {
+      "get": {
+        "summary": "Готовность стенда",
+        "operationId": "ready_api_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReadinessReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReadinessSummary"
+                    }
+                  ],
+                  "title": "Response Ready Api Ready Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReadinessReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReadinessSummary"
+                    }
+                  ],
+                  "title": "Response 503 Ready Api Ready Get"
                 }
               }
             }
@@ -523,6 +573,23 @@
               }
             }
           },
+          "429": {
+            "description": "Исчерпан дневной лимит вопросов",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Не найдено",
             "content": {
@@ -731,7 +798,7 @@
     },
     "/api/tickets/drafts/{draft_id}": {
       "patch": {
-        "summary": "Изменить срочность черновика",
+        "summary": "Изменить срочность или детали черновика",
         "operationId": "update_draft_api_tickets_drafts__draft_id__patch",
         "security": [
           {
@@ -1197,11 +1264,56 @@
         ],
         "parameters": [
           {
+            "name": "vehicle_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Vehicle Id"
+            }
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 9223372036854775807,
               "minimum": 1,
               "default": 100,
               "title": "Limit"
@@ -1255,10 +1367,484 @@
           }
         }
       }
+    },
+    "/api/costs": {
+      "get": {
+        "tags": [
+          "Затраты и закупка"
+        ],
+        "summary": "Затраты по заявкам и сводная закупка",
+        "operationId": "costs_api_costs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostsOverview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Цены ЕИС недоступны",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ]
+      }
+    },
+    "/api/prices/{designation}": {
+      "put": {
+        "tags": [
+          "Затраты и закупка"
+        ],
+        "summary": "Сохранить цену в прайсе парка",
+        "operationId": "put_price_api_prices__designation__put",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "designation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Designation"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetPriceInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetPrice"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Затраты и закупка"
+        ],
+        "summary": "Удалить цену из прайса парка",
+        "operationId": "delete_price_api_prices__designation__delete",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "designation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Designation"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costs/nmck.csv": {
+      "get": {
+        "tags": [
+          "Затраты и закупка"
+        ],
+        "summary": "Скачать обоснование НМЦК",
+        "operationId": "nmck_csv_api_costs_nmck_csv_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Цены ЕИС недоступны",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ]
+      }
+    },
+    "/api/parts/{designation}/offers": {
+      "get": {
+        "tags": [
+          "Рыночные предложения"
+        ],
+        "summary": "Найти предложения по обозначению детали",
+        "operationId": "offers_api_parts__designation__offers_get",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "designation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Designation"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketOffers"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Цены ЕИС недоступны",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/parts/{designation}/offers/accept": {
+      "post": {
+        "tags": [
+          "Рыночные предложения"
+        ],
+        "summary": "Принять цену предложения",
+        "operationId": "accept_offer_api_parts__designation__offers_accept_post",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "designation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Designation"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptMarketOffer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetPrice"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Цена изменилась или предложение недоступно",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketOfferConflictResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Цены ЕИС недоступны",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AcceptMarketOffer": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Url"
+          },
+          "price_rub": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price Rub"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "price_rub"
+        ],
+        "title": "AcceptMarketOffer"
+      },
       "Answer": {
         "properties": {
           "kind": {
@@ -1300,6 +1886,24 @@
               }
             ],
             "title": "Refusal Reason"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnswerStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nearest": {
+            "items": {
+              "$ref": "#/components/schemas/NearestFragment"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Nearest"
           },
           "norms_conflict": {
             "anyOf": [
@@ -1346,9 +1950,22 @@
           "kind",
           "sections",
           "citations",
-          "refusal_reason"
+          "refusal_reason",
+          "status",
+          "nearest"
         ],
         "title": "Answer"
+      },
+      "AnswerStatus": {
+        "type": "string",
+        "enum": [
+          "answered",
+          "partial",
+          "conflict",
+          "not_found",
+          "refused"
+        ],
+        "title": "AnswerStatus"
       },
       "AuditRecord": {
         "properties": {
@@ -1538,6 +2155,14 @@
         ],
         "title": "AuthUser"
       },
+      "BenchmarkStatus": {
+        "type": "string",
+        "enum": [
+          "converged",
+          "not_converged",
+          "insufficient"
+        ]
+      },
       "ChatMessage": {
         "properties": {
           "role": {
@@ -1692,6 +2317,58 @@
         ],
         "title": "CitedSteps"
       },
+      "ComparedOffer": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "domain": {
+            "type": "string",
+            "title": "Domain"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet"
+          },
+          "price_rub": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Rub"
+          },
+          "delta_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Percent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "domain",
+          "snippet",
+          "price_rub",
+          "delta_percent"
+        ],
+        "title": "ComparedOffer"
+      },
       "ConsentRequest": {
         "properties": {
           "accepted": {
@@ -1705,6 +2382,251 @@
           "accepted"
         ],
         "title": "ConsentRequest"
+      },
+      "ContractPrice": {
+        "properties": {
+          "contract_no": {
+            "type": "string",
+            "title": "Contract No"
+          },
+          "eis_url": {
+            "type": "string",
+            "title": "Eis Url"
+          },
+          "unit_price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Unit Price"
+          },
+          "signed_at": {
+            "type": "string",
+            "format": "date",
+            "title": "Signed At"
+          },
+          "region": {
+            "type": "string",
+            "title": "Region"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contract_no",
+          "eis_url",
+          "unit_price",
+          "signed_at",
+          "region"
+        ],
+        "title": "ContractPrice"
+      },
+      "CostPart": {
+        "properties": {
+          "designation": {
+            "type": "string",
+            "title": "Designation"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "qty": {
+            "type": "integer",
+            "title": "Qty"
+          },
+          "price": {
+            "$ref": "#/components/schemas/PartPrice"
+          },
+          "line_total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "designation",
+          "name",
+          "qty",
+          "price",
+          "line_total"
+        ],
+        "title": "CostPart"
+      },
+      "CostTicket": {
+        "properties": {
+          "parts_rub": {
+            "type": "number",
+            "title": "Parts Rub"
+          },
+          "justified_rub": {
+            "type": "number",
+            "title": "Justified Rub"
+          },
+          "reference_rub": {
+            "type": "number",
+            "title": "Reference Rub"
+          },
+          "unpriced_positions": {
+            "type": "integer",
+            "title": "Unpriced Positions"
+          },
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Id"
+          },
+          "vehicle_id": {
+            "type": "string",
+            "title": "Vehicle Id"
+          },
+          "engine_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Model"
+          },
+          "anomaly_type": {
+            "type": "string",
+            "title": "Anomaly Type"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TicketState"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/CostPart"
+            },
+            "type": "array",
+            "title": "Parts"
+          },
+          "priced_count": {
+            "type": "integer",
+            "title": "Priced Count"
+          },
+          "parts_count": {
+            "type": "integer",
+            "title": "Parts Count"
+          },
+          "delay_cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TicketDelayCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parts_total": {
+            "type": "number",
+            "title": "Parts Total",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "parts_rub",
+          "justified_rub",
+          "reference_rub",
+          "unpriced_positions",
+          "draft_id",
+          "ticket_id",
+          "vehicle_id",
+          "engine_model",
+          "anomaly_type",
+          "state",
+          "parts",
+          "priced_count",
+          "parts_count",
+          "delay_cost",
+          "parts_total"
+        ],
+        "title": "CostTicket"
+      },
+      "CostTotals": {
+        "properties": {
+          "parts_rub": {
+            "type": "number",
+            "title": "Parts Rub"
+          },
+          "justified_rub": {
+            "type": "number",
+            "title": "Justified Rub"
+          },
+          "reference_rub": {
+            "type": "number",
+            "title": "Reference Rub"
+          },
+          "unpriced_positions": {
+            "type": "integer",
+            "title": "Unpriced Positions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parts_rub",
+          "justified_rub",
+          "reference_rub",
+          "unpriced_positions"
+        ],
+        "title": "CostTotals"
+      },
+      "CostsOverview": {
+        "properties": {
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/CostTicket"
+            },
+            "type": "array",
+            "title": "Tickets"
+          },
+          "purchase": {
+            "items": {
+              "$ref": "#/components/schemas/PurchaseLine"
+            },
+            "type": "array",
+            "title": "Purchase"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/CostTotals"
+          },
+          "labor_rate": {
+            "$ref": "#/components/schemas/LaborRateBenchmark"
+          },
+          "source_note": {
+            "type": "string",
+            "title": "Source Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tickets",
+          "purchase",
+          "totals",
+          "labor_rate",
+          "source_note"
+        ],
+        "title": "CostsOverview"
       },
       "DiagnosisStatus": {
         "type": "string",
@@ -1745,14 +2667,127 @@
                 "type": "null"
               }
             ]
+          },
+          "spare_parts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Spare Parts"
           }
         },
         "type": "object",
         "required": [
-          "revision",
-          "urgency_override"
+          "revision"
         ],
         "title": "DraftUpdate"
+      },
+      "EisComparison": {
+        "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "justified",
+                  "reference"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Price"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "v_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "V Percent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "basis",
+          "unit_price",
+          "n",
+          "v_percent"
+        ],
+        "title": "EisComparison"
+      },
+      "FailureCost": {
+        "properties": {
+          "median": {
+            "type": "number",
+            "title": "Median"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "min": {
+            "type": "number",
+            "title": "Min"
+          },
+          "max": {
+            "type": "number",
+            "title": "Max"
+          },
+          "method": {
+            "type": "string",
+            "const": "медиана цен исполненных контрактов",
+            "title": "Method"
+          },
+          "contracts": {
+            "items": {
+              "$ref": "#/components/schemas/ContractPrice"
+            },
+            "type": "array",
+            "title": "Contracts"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "median",
+          "n",
+          "min",
+          "max",
+          "method",
+          "contracts",
+          "reason"
+        ],
+        "title": "FailureCost"
       },
       "FleetCounts": {
         "properties": {
@@ -1781,6 +2816,138 @@
           "in_repair"
         ],
         "title": "FleetCounts"
+      },
+      "FleetDelayCost": {
+        "properties": {
+          "failed_node": {
+            "type": "string",
+            "title": "Failed Node"
+          },
+          "failure_median": {
+            "type": "number",
+            "title": "Failure Median"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          }
+        },
+        "type": "object",
+        "required": [
+          "failed_node",
+          "failure_median",
+          "n"
+        ],
+        "title": "FleetDelayCost"
+      },
+      "FleetPrice": {
+        "properties": {
+          "price_rub": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price Rub"
+          },
+          "supplier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplier"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FleetPriceSource"
+          },
+          "designation": {
+            "type": "string",
+            "title": "Designation"
+          },
+          "updated_by": {
+            "type": "string",
+            "title": "Updated By"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "price_rub",
+          "source",
+          "designation",
+          "updated_by",
+          "updated_at"
+        ],
+        "title": "FleetPrice"
+      },
+      "FleetPriceInput": {
+        "properties": {
+          "price_rub": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Price Rub"
+          },
+          "supplier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplier"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FleetPriceSource"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "price_rub",
+          "source"
+        ],
+        "title": "FleetPriceInput"
+      },
+      "FleetPriceSource": {
+        "type": "string",
+        "enum": [
+          "fleet",
+          "internet"
+        ]
       },
       "FleetResponse": {
         "properties": {
@@ -1890,6 +3057,16 @@
           "has_ticket": {
             "type": "boolean",
             "title": "Has Ticket"
+          },
+          "delay_cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FleetDelayCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -1907,7 +3084,8 @@
           "triage",
           "reason",
           "repeat_codes",
-          "has_ticket"
+          "has_ticket",
+          "delay_cost"
         ],
         "title": "FleetVehicle"
       },
@@ -1924,6 +3102,110 @@
           "inspection_confirmed"
         ],
         "title": "InspectionConfirmation"
+      },
+      "LaborRate": {
+        "properties": {
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "p25": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P25"
+          },
+          "p75": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P75"
+          }
+        },
+        "type": "object",
+        "required": [
+          "median",
+          "n",
+          "p25",
+          "p75"
+        ],
+        "title": "LaborRate"
+      },
+      "LaborRateBenchmark": {
+        "properties": {
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "p25": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P25"
+          },
+          "p75": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P75"
+          },
+          "method": {
+            "type": "string",
+            "const": "медиана цен исполненных контрактов",
+            "title": "Method"
+          }
+        },
+        "type": "object",
+        "required": [
+          "median",
+          "n",
+          "p25",
+          "p75",
+          "method"
+        ],
+        "title": "LaborRateBenchmark"
       },
       "LoginRequest": {
         "properties": {
@@ -1967,6 +3249,112 @@
         ],
         "title": "ManualPage"
       },
+      "MarketOfferConflictResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "current_price_rub": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Price Rub"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "current_price_rub"
+        ],
+        "title": "MarketOfferConflictResponse"
+      },
+      "MarketOffers": {
+        "properties": {
+          "designation": {
+            "type": "string",
+            "title": "Designation"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/ComparedOffer"
+            },
+            "type": "array",
+            "title": "Offers"
+          },
+          "eis": {
+            "$ref": "#/components/schemas/EisComparison"
+          },
+          "cached_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached At"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "designation",
+          "offers",
+          "eis",
+          "cached_at",
+          "notice"
+        ],
+        "title": "MarketOffers"
+      },
+      "NearestFragment": {
+        "properties": {
+          "designation": {
+            "type": "string",
+            "title": "Designation"
+          },
+          "pdf_page": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Pdf Page"
+          },
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "excerpt": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Excerpt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "designation",
+          "pdf_page",
+          "doc_id",
+          "excerpt"
+        ],
+        "title": "NearestFragment"
+      },
       "NormConflictRow": {
         "properties": {
           "value": {
@@ -1999,6 +3387,143 @@
           "condition"
         ],
         "title": "NormConflictRow"
+      },
+      "PartPrice": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PriceSource"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Price"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BenchmarkStatus"
+              },
+              {
+                "type": "string",
+                "const": "saved"
+              }
+            ],
+            "title": "Status"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "default": 0
+          },
+          "v_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "V Percent"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "contracts": {
+            "items": {
+              "$ref": "#/components/schemas/ContractPrice"
+            },
+            "type": "array",
+            "title": "Contracts",
+            "default": []
+          },
+          "fleet_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FleetPriceSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "readOnly": true
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "unit_price",
+          "unit",
+          "status",
+          "n",
+          "v_percent",
+          "min",
+          "max",
+          "reason",
+          "contracts",
+          "fleet_source",
+          "source_url"
+        ],
+        "title": "PartPrice"
       },
       "PartsOffer": {
         "properties": {
@@ -2048,6 +3573,190 @@
           "offers"
         ],
         "title": "PartsOffers"
+      },
+      "PriceSource": {
+        "type": "string",
+        "enum": [
+          "fleet",
+          "eis",
+          "eis_analog",
+          "eis_reference",
+          "none"
+        ]
+      },
+      "PurchaseLine": {
+        "properties": {
+          "parts_rub": {
+            "type": "number",
+            "title": "Parts Rub"
+          },
+          "justified_rub": {
+            "type": "number",
+            "title": "Justified Rub"
+          },
+          "reference_rub": {
+            "type": "number",
+            "title": "Reference Rub"
+          },
+          "unpriced_positions": {
+            "type": "integer",
+            "title": "Unpriced Positions"
+          },
+          "designation": {
+            "type": "string",
+            "title": "Designation"
+          },
+          "qty_total": {
+            "type": "integer",
+            "title": "Qty Total"
+          },
+          "vehicles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Vehicles"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Price"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PriceSource"
+          },
+          "fleet_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FleetPriceSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parts_rub",
+          "justified_rub",
+          "reference_rub",
+          "unpriced_positions",
+          "designation",
+          "qty_total",
+          "vehicles",
+          "unit_price",
+          "total",
+          "source",
+          "fleet_source",
+          "source_url"
+        ],
+        "title": "PurchaseLine"
+      },
+      "ReadinessCheck": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "critical": {
+            "type": "boolean",
+            "title": "Critical"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "title": "Latency Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "ok",
+          "critical",
+          "detail",
+          "latency_ms"
+        ],
+        "title": "ReadinessCheck"
+      },
+      "ReadinessReport": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "degraded",
+              "not_ready"
+            ],
+            "title": "Status"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/ReadinessCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checks"
+        ],
+        "title": "ReadinessReport"
+      },
+      "ReadinessSummary": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "degraded",
+              "not_ready"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ReadinessSummary"
       },
       "Reference": {
         "properties": {
@@ -2193,6 +3902,13 @@
             "type": "array",
             "title": "References Ui"
           },
+          "parts_ui": {
+            "items": {
+              "$ref": "#/components/schemas/TicketPartView"
+            },
+            "type": "array",
+            "title": "Parts Ui"
+          },
           "ticket_id": {
             "anyOf": [
               {
@@ -2225,6 +3941,7 @@
           "urgency",
           "urgency_reason",
           "references_ui",
+          "parts_ui",
           "ticket_id",
           "message"
         ],
@@ -2393,6 +4110,55 @@
         ],
         "title": "TicketConfirmation"
       },
+      "TicketDelayCost": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^F(0[1-9]|1[0-4])$",
+            "title": "Code"
+          },
+          "failed_node": {
+            "type": "string",
+            "title": "Failed Node"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "planned_parts_rub": {
+            "type": "number",
+            "title": "Planned Parts Rub"
+          },
+          "labor_rate": {
+            "$ref": "#/components/schemas/LaborRate"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "failed_node",
+          "basis",
+          "failure",
+          "planned_parts_rub",
+          "labor_rate",
+          "note"
+        ],
+        "title": "TicketDelayCost"
+      },
       "TicketDraftView": {
         "properties": {
           "draft_id": {
@@ -2427,6 +4193,13 @@
             },
             "type": "array",
             "title": "References Ui"
+          },
+          "parts_ui": {
+            "items": {
+              "$ref": "#/components/schemas/TicketPartView"
+            },
+            "type": "array",
+            "title": "Parts Ui"
           }
         },
         "type": "object",
@@ -2437,9 +4210,78 @@
           "recommended_urgency",
           "urgency",
           "urgency_reason",
-          "references_ui"
+          "references_ui",
+          "parts_ui"
         ],
         "title": "TicketDraftView"
+      },
+      "TicketPartView": {
+        "properties": {
+          "designation": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Designation"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Qty"
+          },
+          "doc_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Doc Id"
+          },
+          "pdf_page": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Pdf Page"
+          },
+          "from_kit": {
+            "type": "boolean",
+            "title": "From Kit"
+          },
+          "selected": {
+            "type": "boolean",
+            "title": "Selected"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          }
+        },
+        "type": "object",
+        "required": [
+          "designation",
+          "name",
+          "qty",
+          "doc_id",
+          "pdf_page",
+          "from_kit",
+          "selected",
+          "condition"
+        ],
+        "title": "TicketPartView"
       },
       "TicketReferenceView": {
         "properties": {

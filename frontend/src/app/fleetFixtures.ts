@@ -59,8 +59,8 @@ export function fleetFixture({ role = 'chief', auditHistory = [] }: {
       const url = new URL(path, 'http://fake.test')
       const plate = priorityVehicle.vehicle_id
       const vehicle: FleetVehicle = ticketCreated
-        ? { ...priorityVehicle, triage: 'in_repair', has_ticket: true, reason: 'Заявка на ремонт уже создана.' }
-        : priorityVehicle
+        ? { ...priorityVehicle, triage: 'in_repair', has_ticket: true, reason: 'Заявка на ремонт уже создана.', delay_cost: null }
+        : { ...priorityVehicle, delay_cost: { failed_node: 'двигатель', failure_median: 764_000, n: 2 } }
       const tickets = ticketCreated ? [ticket] : []
       switch (url.pathname) {
         case '/api/auth/me':

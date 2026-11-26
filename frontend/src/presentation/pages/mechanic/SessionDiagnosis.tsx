@@ -75,11 +75,13 @@ export function SessionDiagnosis({ api, vehicleId, check, engine, ticket, speech
       >
         {review ? (
           <TicketConfirmCard
+            api={api}
             review={review}
             anomalyTitle={verdict?.anomaly_title ?? check.anomaly_title}
             ticketAllowed={!!state?.ticket_allowed && !stateError && !receipt}
             busy={!!busy}
             changeUrgency={ticket.changeUrgency}
+            togglePart={ticket.togglePart}
             confirm={ticket.confirm}
             refresh={diagnosis.refreshState}
             openPage={setPage}

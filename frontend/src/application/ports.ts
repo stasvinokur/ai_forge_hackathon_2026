@@ -1,8 +1,11 @@
 import type { AgentEvent } from '../domain/agent'
 import type { SessionUser } from '../domain/auth'
 import type { ChatMessage, CitationTarget } from '../domain/chat'
+import type { CostsOverview } from '../domain/costs'
 import type { SessionState } from '../domain/diagnosis'
 import type { AuditRecord, FleetOverview } from '../domain/fleet'
+import type { MarketOffers } from '../domain/partOffers'
+import type { HighlightStatus } from '../domain/pdfPage'
 import type { TicketConfirmation, TicketDraft, TicketSummary, Urgency } from '../domain/ticket'
 import type { VehicleDetail, VehicleHistory, VehicleSummary } from '../domain/vehicle'
 
@@ -25,8 +28,9 @@ interface DraftRevision {
   revision: number
 }
 
-interface DraftUpdate extends DraftRevision {
-  urgency_override: Urgency | null
+export interface DraftUpdate extends DraftRevision {
+  urgency_override?: Urgency | null
+  spare_parts?: string[]
 }
 
 interface AuditFilters {
@@ -34,6 +38,18 @@ interface AuditFilters {
   event?: string
   offset: number
   limit: number
+}
+
+export interface FleetPriceInput {
+  price_rub: number
+  supplier?: string
+  source_url?: string
+  source: 'fleet'
+}
+
+export interface PartOfferAcceptance {
+  url: string
+  price_rub: number
 }
 
 export interface MechanicApi {
@@ -46,10 +62,16 @@ export interface MechanicApi {
   getSessionState(selection: InspectionRequest, signal?: AbortSignal): Promise<SessionState>
   getVehicleHistory(vehicleId: string, signal?: AbortSignal): Promise<VehicleHistory>
   getFleet(engineModel?: string, signal?: AbortSignal): Promise<FleetOverview>
+  getCosts(signal?: AbortSignal): Promise<CostsOverview>
+  setFleetPrice(designation: string, price: FleetPriceInput): Promise<void>
+  deleteFleetPrice(designation: string): Promise<void>
+  getPartOffers(designation: string, signal?: AbortSignal): Promise<MarketOffers>
+  acceptPartOffer(designation: string, offer: PartOfferAcceptance): Promise<void>
+  getNmckCsv(): Promise<Blob>
   listAudit(filters: AuditFilters, signal?: AbortSignal): Promise<AuditRecord[]>
   chat(request: ChatRequest, signal?: AbortSignal): AsyncIterable<AgentEvent>
   getChatMessages(selection: InspectionRequest, signal?: AbortSignal): Promise<ChatMessage[]>
-  getPdfPage(target: CitationTarget, signal?: AbortSignal): Promise<Blob>
+  getPdfPage(target: CitationTarget, signal?: AbortSignal): Promise<{ image: Blob; highlightStatus: HighlightStatus }>
   confirmInspection(request: InspectionRequest, signal?: AbortSignal): Promise<{ inspection_confirmed: true }>
   listTickets(vehicleId: string, signal?: AbortSignal): Promise<TicketSummary[]>
   updateTicketDraft(draftId: string, request: DraftUpdate): Promise<TicketDraft>
@@ -60,5 +82,12 @@ export class ApiError extends Error {
   constructor(readonly status: number, message = `Сервер вернул ошибку (${status}).`) {
     super(message)
     this.name = 'ApiError'
+  }
+}
+
+export class PartOfferConflict extends ApiError {
+  constructor(readonly currentPrice: number | null, detail?: string) {
+    super(409, detail)
+    this.name = 'PartOfferConflict'
   }
 }

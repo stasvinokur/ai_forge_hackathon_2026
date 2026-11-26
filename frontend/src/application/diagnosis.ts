@@ -19,8 +19,12 @@ const toolMessages: Readonly<Record<string, string>> = {
 }
 
 const responseError = 'Не удалось получить ответ. Попробуйте ещё раз.'
+const quotaError = 'Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику.'
 
-function chatErrorMessage(message: string) {
+function chatErrorMessage(message: string, status?: number) {
+  if (status === 429) {
+    return !message.trim() || message === 'Сервер вернул ошибку (429).' ? quotaError : message
+  }
   if (/ollama|\bllm\b|(?:языковая )?модель (?:недоступна|отключена)/iu.test(message)) {
     return 'Агент временно недоступен. Попробуйте позже.'
   }
@@ -170,7 +174,7 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
         if (stateChanged && !signal.aborted) await readState(signal)
       }
     }, (error) => showError(error instanceof ApiError
-      ? chatErrorMessage(error.message)
+      ? chatErrorMessage(error.message, error.status)
       : error instanceof TypeError ? 'Не удалось связаться с сервером. Попробуйте ещё раз.' : responseError))
     return true
   }

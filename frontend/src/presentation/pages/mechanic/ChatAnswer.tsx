@@ -1,7 +1,43 @@
+import { useId, useState } from 'react'
 import type { AgentAnswer } from '../../../domain/agent'
-import { presentAnswer, textBlocks } from '../../../domain/chat'
+import { answerStatusView } from '../../../domain/answerStatus'
+import { citationTarget, presentAnswer, textBlocks } from '../../../domain/chat'
 import type { CitationTarget } from '../../../domain/chat'
 import { CitationChip, SourceChips } from './CitationChip'
+
+const badgeTones = {
+  green: 'verdict-green',
+  yellow: 'verdict-yellow',
+  orange: 'border-orange-700 bg-orange-950/55 text-orange-200',
+  grey: 'verdict-grey',
+}
+
+function AnswerStatusBadge({ status, hasCitations, hasNearest }: {
+  status: AgentAnswer['status']
+  hasCitations: boolean
+  hasNearest: boolean
+}) {
+  const hintId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const view = answerStatusView(status, { hasCitations, hasNearest })
+  if (!view) return null
+
+  return (
+    <div className="grid min-w-0 justify-items-start gap-2">
+      <button
+        type="button"
+        className={`inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-base leading-tight font-semibold wrap-anywhere ${badgeTones[view.tone]}`}
+        aria-expanded={expanded}
+        aria-controls={hintId}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {view.label}
+        <span className="shrink-0" aria-hidden="true">{expanded ? '−' : '+'}</span>
+      </button>
+      <p id={hintId} hidden={!expanded} className="text-sm text-slate-200">{view.hint}</p>
+    </div>
+  )
+}
 
 export function ChatText({ text, checklist }: { text: string; checklist?: boolean }) {
   return (
@@ -32,9 +68,14 @@ export function ChatAnswer({ answer, engine, open }: {
   engine: string
   open: (target: CitationTarget) => void
 }) {
-  const { direct, refusal, details, sources, highlight, limitations } = presentAnswer(answer, engine)
+  const { direct, refusal, details, sources, limitations } = presentAnswer(answer, engine)
+  const hasCitations = sources.length > 0 || details.some(({ content }) =>
+    typeof content !== 'string' && content.steps.some(({ citations }) => citations.length > 0))
+  const nearest = answer.status === 'not_found' ? (answer.nearest ?? []).slice(0, 3) : []
+  const hasNearest = nearest.length > 0
   return (
     <>
+      <AnswerStatusBadge status={answer.status} hasCitations={hasCitations} hasNearest={hasNearest} />
       {refusal && <p role="status" className="rounded-lg border border-amber-700 bg-amber-950/55 px-3 py-2 text-amber-100">{refusal}</p>}
       {direct && <ChatText text={direct} />}
       {details.map(({ title, content, checklist }) => (
@@ -50,7 +91,7 @@ export function ChatAnswer({ answer, engine, open }: {
                       {citations.map((citation) => (
                         <CitationChip
                           key={citation.chunk_id}
-                          target={{ citation, highlight: citation.excerpt }}
+                          target={citationTarget(citation)}
                           open={open}
                         />
                       ))}
@@ -88,13 +129,27 @@ export function ChatAnswer({ answer, engine, open }: {
       {sources.length > 0 && (
         <section className="grid min-w-0 gap-1.5">
           {answer.kind === 'diagnostic' && <h3 className="font-semibold">Источники</h3>}
-          <SourceChips citations={sources} highlight={highlight} open={open} />
+          <SourceChips targets={sources} open={open} />
         </section>
       )}
       {limitations && (
         <section className="grid min-w-0 gap-1.5">
           <h3 className="font-semibold">Ограничения</h3>
           <ChatText text={limitations} />
+        </section>
+      )}
+      {hasNearest && (
+        <section className="grid min-w-0 gap-2 rounded-lg border border-slate-600 bg-slate-900/40 p-3 wrap-anywhere">
+          <h3 className="font-semibold">Ближайшее, что есть в руководстве</h3>
+          <p className="text-sm text-slate-300">Это не ответ на вопрос, а близкие разделы</p>
+          <ul className="grid min-w-0 gap-3">
+            {nearest.map((fragment, index) => (
+              <li key={index} className="grid min-w-0 justify-items-start gap-1">
+                <CitationChip target={citationTarget(fragment)} open={open} />
+                <p className="line-clamp-2 text-sm text-slate-200">{fragment.excerpt}</p>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
       {answer.parts_search_notice && (

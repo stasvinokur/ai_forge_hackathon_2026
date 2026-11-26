@@ -1,4 +1,4 @@
-import { ApiError } from '../../application/ports'
+import { ApiError, PartOfferConflict } from '../../application/ports'
 import type { MechanicApi } from '../../application/ports'
 import type { SessionUser } from '../../domain/auth'
 import type { components, paths } from './schema'
@@ -8,8 +8,9 @@ type AuthUser = components['schemas']['AuthUser']
 type LoginRequest = paths['/api/auth/login']['post']['requestBody']['content']['application/json']
 type ConsentRequest = paths['/api/auth/consent']['post']['requestBody']['content']['application/json']
 type SessionStateResponse = components['schemas']['SessionState']
+type MarketOfferConflictResponse = components['schemas']['MarketOfferConflictResponse']
 
-function jsonRequest(body: object, method: 'POST' | 'PATCH' = 'POST'): RequestInit {
+function jsonRequest(body: object, method: 'POST' | 'PATCH' | 'PUT' = 'POST'): RequestInit {
   return {
     method,
     headers: { 'Content-Type': 'application/json' },
@@ -18,9 +19,14 @@ function jsonRequest(body: object, method: 'POST' | 'PATCH' = 'POST'): RequestIn
 }
 
 async function readError(response: Response): Promise<ApiError> {
-  const body: { detail?: unknown } | null = await response.json().catch(() => null)
+  const body: Partial<MarketOfferConflictResponse> | null = await response.json().catch(() => null)
   const detail = body?.detail
-  return new ApiError(response.status, typeof detail === 'string' && detail !== 'consent_required' ? detail : undefined)
+  const message = typeof detail === 'string' && detail !== 'consent_required' ? detail : undefined
+  const currentPrice = body?.current_price_rub
+  if (response.status === 409 && (currentPrice === null || typeof currentPrice === 'number')) {
+    return new PartOfferConflict(currentPrice, message)
+  }
+  return new ApiError(response.status, message)
 }
 
 async function readUser(response: Response): Promise<SessionUser> {
@@ -80,6 +86,29 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
       const query = engineModel ? `?${new URLSearchParams({ engine_model: engineModel })}` : ''
       return (await request(`/api/fleet${query}`, { signal })).json()
     },
+    async getCosts(signal) {
+      const overview: components['schemas']['CostsOverview'] = await (await request('/api/costs', { signal })).json()
+      return overview
+    },
+    async setFleetPrice(designation, price) {
+      const body: components['schemas']['FleetPriceInput'] = price
+      await request(`/api/prices/${encodeURIComponent(designation)}`, jsonRequest(body, 'PUT'))
+    },
+    async deleteFleetPrice(designation) {
+      await request(`/api/prices/${encodeURIComponent(designation)}`, { method: 'DELETE' })
+    },
+    async getPartOffers(designation, signal) {
+      const path = `/api/parts/${encodeURIComponent(designation)}/offers`
+      const offers: components['schemas']['MarketOffers'] = await (await request(path, { signal })).json()
+      return offers
+    },
+    async acceptPartOffer(designation, offer) {
+      const body: components['schemas']['AcceptMarketOffer'] = offer
+      await request(`/api/parts/${encodeURIComponent(designation)}/offers/accept`, jsonRequest(body))
+    },
+    async getNmckCsv() {
+      return (await request('/api/costs/nmck.csv')).blob()
+    },
     async listAudit({ vehicle_id, event, offset, limit }, signal) {
       const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
       if (vehicle_id) query.set('vehicle_id', vehicle_id)
@@ -93,7 +122,12 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
     async getPdfPage({ citation, highlight }, signal) {
       const query = highlight ? `?${new URLSearchParams({ highlight })}` : ''
       const page = `/api/pages/${encodeURIComponent(citation.doc_id)}/${citation.pdf_page}.png`
-      return (await request(page + query, { signal })).blob()
+      const response = await request(page + query, { signal })
+      const status = response.headers.get('X-Highlight')
+      return {
+        image: await response.blob(),
+        highlightStatus: status === 'found' || status === 'partial' || status === 'not_found' ? status : 'none',
+      }
     },
     async confirmInspection(body, signal) {
       return (await request('/api/inspection/confirm', { ...jsonRequest(body), signal })).json()
@@ -103,7 +137,10 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
       return (await request(`/api/tickets?${query}`, { signal })).json()
     },
     async updateTicketDraft(draftId, body) {
-      return (await request(`/api/tickets/drafts/${encodeURIComponent(draftId)}`, jsonRequest(body, 'PATCH'))).json()
+      const path = `/api/tickets/drafts/${encodeURIComponent(draftId)}`
+      const patch: components['schemas']['DraftUpdate'] = body
+      const updated: components['schemas']['TicketDraftView'] = await (await request(path, jsonRequest(patch, 'PATCH'))).json()
+      return updated
     },
     async confirmTicketDraft(draftId, body) {
       return (await request(`/api/tickets/drafts/${encodeURIComponent(draftId)}/confirm`, jsonRequest(body))).json()

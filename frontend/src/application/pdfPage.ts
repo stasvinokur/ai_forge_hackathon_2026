@@ -1,13 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CitationTarget } from '../domain/chat'
+import type { HighlightStatus } from '../domain/pdfPage'
 import { ApiError } from './ports'
 import type { MechanicApi } from './ports'
 
-type Page = { url: string } | { error: string }
+type Page = { url: string; highlightStatus: HighlightStatus } | { error: string; outOfRange?: true }
 
-export function usePdfPage(api: MechanicApi, { citation, highlight }: CitationTarget) {
-  const [page, setPage] = useState<Page>()
+export function usePdfPage(api: MechanicApi, { citation, highlight }: CitationTarget, neighboring: boolean) {
   const { designation, doc_id, pdf_page } = citation
+  const request = useMemo(() => ({
+    api, target: { citation: { designation, doc_id, pdf_page }, highlight }, neighboring,
+  }), [api, designation, doc_id, pdf_page, highlight, neighboring])
+  const [result, setResult] = useState<{ request: typeof request; page: Page }>()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -15,15 +19,19 @@ export function usePdfPage(api: MechanicApi, { citation, highlight }: CitationTa
     let url: string | undefined
     async function load() {
       try {
-        const image = await api.getPdfPage({ citation: { designation, doc_id, pdf_page }, highlight }, signal)
+        const { image, highlightStatus } = await request.api.getPdfPage(request.target, signal)
         if (signal.aborted) return
         url = URL.createObjectURL(image)
-        setPage({ url })
+        setResult({ request, page: { url, highlightStatus } })
       } catch (error) {
-        if (!signal.aborted) {
-          setPage({ error: error instanceof ApiError && error.status === 404
+        if (signal.aborted) return
+        const status = error instanceof ApiError ? error.status : undefined
+        if (request.neighboring && (status === 404 || status === 422)) {
+          setResult({ request, page: { error: 'Страница вне документа', outOfRange: true } })
+        } else {
+          setResult({ request, page: { error: status === 404
             ? 'Руководство не загружено.'
-            : 'Не удалось загрузить страницу руководства.' })
+            : 'Не удалось загрузить страницу руководства.' } })
         }
       }
     }
@@ -32,7 +40,7 @@ export function usePdfPage(api: MechanicApi, { citation, highlight }: CitationTa
       controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [api, designation, doc_id, pdf_page, highlight])
+  }, [request])
 
-  return page
+  return result?.request === request ? result.page : undefined
 }

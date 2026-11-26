@@ -1,4 +1,3 @@
-import type { CitationPage } from '../../../domain/agent'
 import { citationPageKey, formatCitation } from '../../../domain/chat'
 import type { CitationTarget } from '../../../domain/chat'
 
@@ -15,17 +14,16 @@ export function CitationChip({ target, open }: { target: CitationTarget; open: (
   )
 }
 
-export function SourceChips({ citations, highlight, open, label = 'Источники ответа' }: {
-  citations: CitationPage[]
-  highlight?: string
+export function SourceChips({ targets, open, label = 'Источники ответа' }: {
+  targets: CitationTarget[]
   open: (target: CitationTarget) => void
   label?: string
 }) {
   return (
     <ul className="flex min-w-0 flex-wrap gap-2" aria-label={label}>
-      {citations.map((citation) => (
-        <li key={citationPageKey(citation)} className="max-w-full">
-          <CitationChip target={{ citation, highlight }} open={open} />
+      {targets.map((target) => (
+        <li key={citationPageKey(target.citation)} className="max-w-full">
+          <CitationChip target={target} open={open} />
         </li>
       ))}
     </ul>

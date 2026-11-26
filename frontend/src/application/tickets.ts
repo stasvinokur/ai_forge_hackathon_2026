@@ -1,14 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
-import { canSendTicket } from '../domain/ticket'
+import { canEditTicketParts, canSendTicket, selectedPartDesignations, toggleTicketPart } from '../domain/ticket'
 import type { TicketDraft, TicketReceipt, Urgency } from '../domain/ticket'
 import { useAuth } from './auth'
 import { ApiError } from './ports'
-import type { MechanicApi } from './ports'
+import type { DraftUpdate, MechanicApi } from './ports'
 
 export interface TicketReview {
   draft: TicketDraft
-  pending?: 'urgency' | 'confirm' | 'status'
+  pending?: 'urgency' | 'parts' | 'confirm' | 'status'
   message?: string
   urgencySaved?: boolean
 }
@@ -71,6 +71,15 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
     }
   }
 
+  async function updateDraft(draft: TicketDraft, changes: Omit<DraftUpdate, 'revision'>) {
+    const updated = await api.updateTicketDraft(draft.draft_id, { revision: draft.revision, ...changes })
+    if (updated.draft_id !== draft.draft_id || updated.revision <= draft.revision ||
+      updated.payload.vehicle_id !== vehicleId || updated.payload.session_id !== draft.payload.session_id) {
+      throw new Error('Сервер не вернул обновлённую карточку заявки.')
+    }
+    return updated
+  }
+
   function changeUrgency(urgency: Urgency) {
     if (!review || receipt) return
     const { draft } = review
@@ -79,20 +88,39 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
 
     return run(review, 'urgency', async () => {
       try {
-        const updated = await api.updateTicketDraft(draft.draft_id, {
-          revision: draft.revision,
+        const updated = await updateDraft(draft, {
           urgency_override: urgency === draft.recommended_urgency ? null : urgency,
         })
-        if (updated.draft_id !== draft.draft_id || updated.revision <= draft.revision ||
-          updated.payload.vehicle_id !== vehicleId || updated.payload.session_id !== draft.payload.session_id) {
-          throw new Error('Сервер не вернул обновлённую карточку заявки.')
-        }
         save({ draft: updated, urgencySaved: urgency !== draft.urgency })
       } catch (error) {
         const message = error instanceof ApiError && error.status === 409
           ? 'Карточка заявки изменилась. Проверьте историю машины.'
           : 'Не удалось сохранить срочность. Попробуйте ещё раз.'
         save({ ...review, message, pending: undefined })
+      }
+    })
+  }
+
+  function togglePart(designation: string) {
+    if (!review || receipt || !canEditTicketParts(review.draft.state)) return
+    const { draft } = review
+    if (!draft.parts_ui.some((part) => part.designation === designation)) return
+
+    const parts_ui = toggleTicketPart(draft.parts_ui, designation)
+    const spare_parts = selectedPartDesignations(parts_ui)
+    const optimisticDraft = { ...draft, parts_ui, payload: { ...draft.payload, spare_parts } }
+    return run({ ...review, draft: optimisticDraft }, 'parts', async () => {
+      try {
+        const updated = await updateDraft(draft, { spare_parts })
+        save({ draft: updated, urgencySaved: review.urgencySaved })
+      } catch (error) {
+        const status = error instanceof ApiError ? error.status : undefined
+        const message = status === 409
+          ? 'Черновик заявки изменился или уже подтверждён. Обновите страницу.'
+          : status === 422
+            ? 'В черновике нет одной из выбранных деталей. Обновите страницу.'
+            : 'Не удалось сохранить список запчастей. Попробуйте ещё раз.'
+        save({ ...review, pending: undefined, message })
       }
     })
   }
@@ -161,6 +189,7 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
       review,
       receipt,
       changeUrgency,
+      togglePart,
       confirm,
       receiveDraft,
     },

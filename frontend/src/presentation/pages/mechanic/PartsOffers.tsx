@@ -1,19 +1,9 @@
 import type { PartsOffers as Offers } from '../../../domain/agent'
-
-function offerLink(value: string) {
-  try {
-    const url = new URL(value)
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) {
-      return url.href
-    }
-  } catch {
-    // Пропускаем некорректную ссылку.
-  }
-}
+import { externalHttpLink } from '../../../domain/externalLink'
 
 export function PartsOffers({ designation, offers }: Offers) {
   const links = offers.flatMap((offer) => {
-    const href = offerLink(offer.url)
+    const href = externalHttpLink(offer.url)
     return href ? [{ ...offer, href }] : []
   })
   return (

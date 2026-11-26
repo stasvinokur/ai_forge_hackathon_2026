@@ -81,8 +81,28 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Зафиксировать согласие на обработку данных */
+        /**
+         * Зафиксировать согласие на обработку данных
+         * @description Система обрабатывает ваш логин и роль для входа и учёта действий. Вопросы к помощнику сохраняются в журнале и в истории машины. Журнал доступен главному механику, а история чата по машине — всей бригаде. Для работы в системе подтвердите согласие на обработку этих данных в соответствии с Федеральным законом № 152-ФЗ «О персональных данных».
+         */
         post: operations["consent_api_auth_consent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Готовность стенда */
+        get: operations["ready_api_ready_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -221,7 +241,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Изменить срочность черновика */
+        /** Изменить срочность или детали черновика */
         patch: operations["update_draft_api_tickets_drafts__draft_id__patch"];
         trace?: never;
     };
@@ -310,10 +330,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Затраты по заявкам и сводная закупка */
+        get: operations["costs_api_costs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prices/{designation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Сохранить цену в прайсе парка */
+        put: operations["put_price_api_prices__designation__put"];
+        post?: never;
+        /** Удалить цену из прайса парка */
+        delete: operations["delete_price_api_prices__designation__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/costs/nmck.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Скачать обоснование НМЦК */
+        get: operations["nmck_csv_api_costs_nmck_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/parts/{designation}/offers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Найти предложения по обозначению детали */
+        get: operations["offers_api_parts__designation__offers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/parts/{designation}/offers/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Принять цену предложения */
+        post: operations["accept_offer_api_parts__designation__offers_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AcceptMarketOffer */
+        AcceptMarketOffer: {
+            /** Url */
+            url: string;
+            /** Price Rub */
+            price_rub: number;
+        };
         /** Answer */
         Answer: {
             /**
@@ -329,6 +442,9 @@ export interface components {
             citations: components["schemas"]["Citation"][];
             /** Refusal Reason */
             refusal_reason: string | null;
+            status: components["schemas"]["AnswerStatus"] | null;
+            /** Nearest */
+            nearest: components["schemas"]["NearestFragment"][];
             /** Norms Conflict */
             norms_conflict?: components["schemas"]["NormConflictRow"][] | null;
             /** Parts Offers */
@@ -336,6 +452,11 @@ export interface components {
             /** Parts Search Notice */
             parts_search_notice?: string | null;
         };
+        /**
+         * AnswerStatus
+         * @enum {string}
+         */
+        AnswerStatus: "answered" | "partial" | "conflict" | "not_found" | "refused";
         /** AuditRecord */
         AuditRecord: {
             /**
@@ -383,6 +504,8 @@ export interface components {
             /** Consent Granted */
             consent_granted: boolean;
         };
+        /** @enum {string} */
+        BenchmarkStatus: "converged" | "not_converged" | "insufficient";
         /** ChatMessage */
         ChatMessage: {
             /**
@@ -443,10 +566,106 @@ export interface components {
             /** Steps */
             steps: components["schemas"]["CitedStep"][];
         };
+        /** ComparedOffer */
+        ComparedOffer: {
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Domain */
+            domain: string;
+            /** Snippet */
+            snippet: string;
+            /** Price Rub */
+            price_rub: number | null;
+            /** Delta Percent */
+            delta_percent: number | null;
+        };
         /** ConsentRequest */
         ConsentRequest: {
             /** Accepted */
             accepted: boolean;
+        };
+        /** ContractPrice */
+        ContractPrice: {
+            /** Contract No */
+            contract_no: string;
+            /** Eis Url */
+            eis_url: string;
+            /** Unit Price */
+            unit_price: number;
+            /**
+             * Signed At
+             * Format: date
+             */
+            signed_at: string;
+            /** Region */
+            region: string;
+        };
+        /** CostPart */
+        CostPart: {
+            /** Designation */
+            designation: string;
+            /** Name */
+            name: string;
+            /** Qty */
+            qty: number;
+            price: components["schemas"]["PartPrice"];
+            /** Line Total */
+            line_total: number | null;
+        };
+        /** CostTicket */
+        CostTicket: {
+            /** Parts Rub */
+            parts_rub: number;
+            /** Justified Rub */
+            justified_rub: number;
+            /** Reference Rub */
+            reference_rub: number;
+            /** Unpriced Positions */
+            unpriced_positions: number;
+            /** Draft Id */
+            draft_id: string;
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Engine Model */
+            engine_model: string | null;
+            /** Anomaly Type */
+            anomaly_type: string;
+            state: components["schemas"]["TicketState"];
+            /** Parts */
+            parts: components["schemas"]["CostPart"][];
+            /** Priced Count */
+            priced_count: number;
+            /** Parts Count */
+            parts_count: number;
+            delay_cost: components["schemas"]["TicketDelayCost"] | null;
+            /** Parts Total */
+            readonly parts_total: number;
+        };
+        /** CostTotals */
+        CostTotals: {
+            /** Parts Rub */
+            parts_rub: number;
+            /** Justified Rub */
+            justified_rub: number;
+            /** Reference Rub */
+            reference_rub: number;
+            /** Unpriced Positions */
+            unpriced_positions: number;
+        };
+        /** CostsOverview */
+        CostsOverview: {
+            /** Tickets */
+            tickets: components["schemas"]["CostTicket"][];
+            /** Purchase */
+            purchase: components["schemas"]["PurchaseLine"][];
+            totals: components["schemas"]["CostTotals"];
+            labor_rate: components["schemas"]["LaborRateBenchmark"];
+            /** Source Note */
+            source_note: string;
         };
         /**
          * DiagnosisStatus
@@ -462,7 +681,40 @@ export interface components {
         DraftUpdate: {
             /** Revision */
             revision: number;
-            urgency_override: components["schemas"]["Urgency"] | null;
+            urgency_override?: components["schemas"]["Urgency"] | null;
+            /** Spare Parts */
+            spare_parts?: string[];
+        };
+        /** EisComparison */
+        EisComparison: {
+            /** Basis */
+            basis: ("justified" | "reference") | null;
+            /** Unit Price */
+            unit_price: number | null;
+            /** N */
+            n: number;
+            /** V Percent */
+            v_percent: number | null;
+        };
+        /** FailureCost */
+        FailureCost: {
+            /** Median */
+            median: number;
+            /** N */
+            n: number;
+            /** Min */
+            min: number;
+            /** Max */
+            max: number;
+            /**
+             * Method
+             * @constant
+             */
+            method: "медиана цен исполненных контрактов";
+            /** Contracts */
+            contracts: components["schemas"]["ContractPrice"][];
+            /** Reason */
+            reason: string | null;
         };
         /** FleetCounts */
         FleetCounts: {
@@ -475,6 +727,46 @@ export interface components {
             /** In Repair */
             in_repair: number;
         };
+        /** FleetDelayCost */
+        FleetDelayCost: {
+            /** Failed Node */
+            failed_node: string;
+            /** Failure Median */
+            failure_median: number;
+            /** N */
+            n: number;
+        };
+        /** FleetPrice */
+        FleetPrice: {
+            /** Price Rub */
+            price_rub: number;
+            /** Supplier */
+            supplier?: string | null;
+            /** Source Url */
+            source_url?: string | null;
+            source: components["schemas"]["FleetPriceSource"];
+            /** Designation */
+            designation: string;
+            /** Updated By */
+            updated_by: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** FleetPriceInput */
+        FleetPriceInput: {
+            /** Price Rub */
+            price_rub: number;
+            /** Supplier */
+            supplier?: string | null;
+            /** Source Url */
+            source_url?: string | null;
+            source: components["schemas"]["FleetPriceSource"];
+        };
+        /** @enum {string} */
+        FleetPriceSource: "fleet" | "internet";
         /** FleetResponse */
         FleetResponse: {
             counts: components["schemas"]["FleetCounts"];
@@ -509,6 +801,7 @@ export interface components {
             repeat_codes: string[];
             /** Has Ticket */
             has_ticket: boolean;
+            delay_cost: components["schemas"]["FleetDelayCost"] | null;
         };
         /** InspectionConfirmation */
         InspectionConfirmation: {
@@ -517,6 +810,33 @@ export interface components {
              * @constant
              */
             inspection_confirmed: true;
+        };
+        /** LaborRate */
+        LaborRate: {
+            /** Median */
+            median: number | null;
+            /** N */
+            n: number;
+            /** P25 */
+            p25: number | null;
+            /** P75 */
+            p75: number | null;
+        };
+        /** LaborRateBenchmark */
+        LaborRateBenchmark: {
+            /** Median */
+            median: number | null;
+            /** N */
+            n: number;
+            /** P25 */
+            p25: number | null;
+            /** P75 */
+            p75: number | null;
+            /**
+             * Method
+             * @constant
+             */
+            method: "медиана цен исполненных контрактов";
         };
         /** LoginRequest */
         LoginRequest: {
@@ -535,6 +855,36 @@ export interface components {
             /** Page */
             page: number;
         };
+        /** MarketOfferConflictResponse */
+        MarketOfferConflictResponse: {
+            /** Detail */
+            detail: string;
+            /** Current Price Rub */
+            current_price_rub: number | null;
+        };
+        /** MarketOffers */
+        MarketOffers: {
+            /** Designation */
+            designation: string;
+            /** Offers */
+            offers: components["schemas"]["ComparedOffer"][];
+            eis: components["schemas"]["EisComparison"];
+            /** Cached At */
+            cached_at: string | null;
+            /** Notice */
+            notice: string | null;
+        };
+        /** NearestFragment */
+        NearestFragment: {
+            /** Designation */
+            designation: string;
+            /** Pdf Page */
+            pdf_page: number;
+            /** Doc Id */
+            doc_id: string;
+            /** Excerpt */
+            excerpt: string;
+        };
         /** NormConflictRow */
         NormConflictRow: {
             /** Value */
@@ -547,6 +897,37 @@ export interface components {
             pdf_page: number;
             /** Condition */
             condition: string;
+        };
+        /** PartPrice */
+        PartPrice: {
+            source: components["schemas"]["PriceSource"];
+            /** Unit Price */
+            unit_price: number | null;
+            /** Unit */
+            unit: string | null;
+            /** Status */
+            status: components["schemas"]["BenchmarkStatus"] | "saved";
+            /**
+             * N
+             * @default 0
+             */
+            n: number;
+            /** V Percent */
+            v_percent: number | null;
+            /** Min */
+            min: number | null;
+            /** Max */
+            max: number | null;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Contracts
+             * @default []
+             */
+            contracts: components["schemas"]["ContractPrice"][];
+            readonly fleet_source: components["schemas"]["FleetPriceSource"] | null;
+            /** Source Url */
+            readonly source_url: string | null;
         };
         /** PartsOffer */
         PartsOffer: {
@@ -565,6 +946,64 @@ export interface components {
             designation: string;
             /** Offers */
             offers: components["schemas"]["PartsOffer"][];
+        };
+        /** @enum {string} */
+        PriceSource: "fleet" | "eis" | "eis_analog" | "eis_reference" | "none";
+        /** PurchaseLine */
+        PurchaseLine: {
+            /** Parts Rub */
+            parts_rub: number;
+            /** Justified Rub */
+            justified_rub: number;
+            /** Reference Rub */
+            reference_rub: number;
+            /** Unpriced Positions */
+            unpriced_positions: number;
+            /** Designation */
+            designation: string;
+            /** Qty Total */
+            qty_total: number;
+            /** Vehicles */
+            vehicles: string[];
+            /** Unit Price */
+            unit_price: number | null;
+            /** Total */
+            total: number | null;
+            source: components["schemas"]["PriceSource"];
+            fleet_source: components["schemas"]["FleetPriceSource"] | null;
+            /** Source Url */
+            source_url: string | null;
+        };
+        /** ReadinessCheck */
+        ReadinessCheck: {
+            /** Name */
+            name: string;
+            /** Ok */
+            ok: boolean;
+            /** Critical */
+            critical: boolean;
+            /** Detail */
+            detail: string;
+            /** Latency Ms */
+            latency_ms: number;
+        };
+        /** ReadinessReport */
+        ReadinessReport: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "degraded" | "not_ready";
+            /** Checks */
+            checks: components["schemas"]["ReadinessCheck"][];
+        };
+        /** ReadinessSummary */
+        ReadinessSummary: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "degraded" | "not_ready";
         };
         /** Reference */
         Reference: {
@@ -613,6 +1052,8 @@ export interface components {
             urgency_reason: string;
             /** References Ui */
             references_ui: components["schemas"]["TicketReferenceView"][];
+            /** Parts Ui */
+            parts_ui: components["schemas"]["TicketPartView"][];
             /** Ticket Id */
             ticket_id: string | null;
             /** Message */
@@ -669,6 +1110,21 @@ export interface components {
             /** Message */
             message: string | null;
         };
+        /** TicketDelayCost */
+        TicketDelayCost: {
+            /** Code */
+            code: string;
+            /** Failed Node */
+            failed_node: string;
+            /** Basis */
+            basis: string;
+            failure: components["schemas"]["FailureCost"] | null;
+            /** Planned Parts Rub */
+            planned_parts_rub: number;
+            labor_rate: components["schemas"]["LaborRate"];
+            /** Note */
+            note: string;
+        };
         /** TicketDraftView */
         TicketDraftView: {
             /** Draft Id */
@@ -684,6 +1140,27 @@ export interface components {
             urgency_reason: string;
             /** References Ui */
             references_ui: components["schemas"]["TicketReferenceView"][];
+            /** Parts Ui */
+            parts_ui: components["schemas"]["TicketPartView"][];
+        };
+        /** TicketPartView */
+        TicketPartView: {
+            /** Designation */
+            designation: string;
+            /** Name */
+            name: string | null;
+            /** Qty */
+            qty: number;
+            /** Doc Id */
+            doc_id: string;
+            /** Pdf Page */
+            pdf_page: number;
+            /** From Kit */
+            from_kit: boolean;
+            /** Selected */
+            selected: boolean;
+            /** Condition */
+            condition: string | null;
         };
         /** TicketReferenceView */
         TicketReferenceView: {
@@ -1020,6 +1497,35 @@ export interface operations {
             };
         };
     };
+    ready_api_ready_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessReport"] | components["schemas"]["ReadinessSummary"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessReport"] | components["schemas"]["ReadinessSummary"];
+                };
+            };
+        };
+    };
     vehicles_api_vehicles_get: {
         parameters: {
             query?: never;
@@ -1294,6 +1800,16 @@ export interface operations {
             /** @description Некорректные данные запроса */
             422: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Исчерпан дневной лимит вопросов */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -1762,6 +2278,9 @@ export interface operations {
     audit_api_audit_get: {
         parameters: {
             query?: {
+                vehicle_id?: string | null;
+                event?: string | null;
+                offset?: number;
                 limit?: number;
             };
             header?: never;
@@ -1799,6 +2318,348 @@ export interface operations {
             };
             /** @description Некорректные данные запроса */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    costs_api_costs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostsOverview"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Цены ЕИС недоступны */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    put_price_api_prices__designation__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                designation: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetPriceInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetPrice"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_price_api_prices__designation__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                designation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    nmck_csv_api_costs_nmck_csv_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Цены ЕИС недоступны */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    offers_api_parts__designation__offers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                designation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketOffers"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Цены ЕИС недоступны */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    accept_offer_api_parts__designation__offers_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                designation: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptMarketOffer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetPrice"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Цена изменилась или предложение недоступно */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketOfferConflictResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Цены ЕИС недоступны */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
