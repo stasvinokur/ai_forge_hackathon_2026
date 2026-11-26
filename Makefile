@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := dev
-.PHONY: mocks mocks-stop mocks-test backend frontend dev up down logs lint test check-llm manuals index-pages index-chunks index-embeddings index search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
+.PHONY: mocks mocks-stop mocks-test backend frontend dev up down logs lint test check-llm manuals index-pages index-chunks index-embeddings index prices search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
 
 UV_RUN = uv run --no-env-file
 BACKEND_RUN = $(UV_RUN) --locked
@@ -67,7 +67,7 @@ mocks-test:
 	cd mocks && PYTHONDONTWRITEBYTECODE=1 $(MOCK_RUN) python -m pytest -q -p no:cacheprovider
 
 backend:
-	cd backend && $(BACKEND_RUN) uvicorn mechanic.bootstrap:app --port 8000 --reload
+	cd backend && MECHANIC_DEV_MODE=true $(BACKEND_RUN) uvicorn mechanic.bootstrap:app --port 8000 --reload
 
 frontend:
 	cd frontend && pnpm dev
@@ -111,6 +111,9 @@ index:
 	$(MAKE) index-pages
 	$(MAKE) index-chunks
 	$(MAKE) index-embeddings
+
+prices:
+	python3 scripts/build_price_index.py
 
 search:
 	cd backend && uv run --locked mechanic-search --engine "$(ENGINE)" "$(Q)"

@@ -35,3 +35,8 @@ dist/
 *.sqlite3
 *.db
 var/
+
+# Выгрузка ЕИС (285 МБ) — сырьё для make prices, в git не кладём
+docs/zakupki/
+
+.pnpm-store/

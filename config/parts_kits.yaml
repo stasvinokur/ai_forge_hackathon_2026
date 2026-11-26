@@ -1,0 +1,101 @@
+# Комплекты деталей по руководствам: двигатель × код F. Источник каждой строки — чанк индекса и страница PDF (от 1).
+# ЗМЗ-5234.10/F05 и F11: в чанках есть описание узлов и ремонта, артикулов для комплекта нет.
+# ЯМЗ-236М2/F05: руководство указывает два альтернативных генератора; артикулов деталей для ремонта нет.
+kits:
+  - engine: ЗМЗ-40904.10
+    code: F05
+    parts:
+      - {designation: "3212.3771000-10", name: "Генератор БАТЭ", qty: 1, doc_id: zmz409_rk, pdf_page: 83, chunk_id: "zmz409_rk:083:02", eis: true, category: "генератор", condition: "Для комплектации с генератором БАТЭ 3212.3771000-10", preselect: false}
+      - {designation: "6PK 1275", name: "Ремень привода генератора и водяного насоса (без кондиционера, с автонатяжителем)", qty: 1, doc_id: zmz409_rk, pdf_page: 60, chunk_id: "zmz409_rk:060:01", eis: false, category: "ремень", condition: "Без компрессора кондиционера, кроме 40904.1000400-21 и 40904.1000400-31", preselect: false}
+  - engine: ЗМЗ-40904.10
+    code: F12
+    parts:
+      - {designation: "407.3705", name: "Катушка зажигания", qty: 1, doc_id: zmz409_rk, pdf_page: 76, chunk_id: "zmz409_rk:076:01", eis: false}
+      - {designation: "409060.3707000-10", name: "Свеча зажигания АУ14ДВРМ", qty: 1, doc_id: zmz409_rk, pdf_page: 77, chunk_id: "zmz409_rk:077:01", eis: false, category: "свеча зажигания", condition: "Допустимый вариант свечи: DR17YC, K6RTC или АУ14ДВРМ"}
+  - engine: ЗМЗ-40905.10
+    code: F01
+    parts:
+      - {designation: "406.1007026-03", name: "Маслоотражательный колпачок клапана с пружиной", qty: 16, doc_id: zmz409_rk, pdf_page: 229, chunk_id: "zmz409_rk:229:02", eis: true}
+      - {designation: "40624.1003020", name: "Прокладка головки цилиндров", qty: 1, doc_id: zmz409_rk, pdf_page: 229, chunk_id: "zmz409_rk:229:02", eis: false, category: "прокладка ГБЦ"}
+  - engine: ЗМЗ-40905.10
+    code: F03
+    parts:
+      - {designation: "402.1306155", name: "Прокладка термостата", qty: 1, doc_id: zmz409_rk, pdf_page: 229, chunk_id: "zmz409_rk:229:02", eis: true}
+      - {designation: "406.1307002-10", name: "Комплект ремонта водяного насоса (подшипник, уплотнение, крыльчатка)", qty: 1, doc_id: zmz409_rk, pdf_page: 147, chunk_id: "zmz409_rk:147:01", eis: true}
+      - {designation: "406.1307049", name: "Прокладка водяного насоса", qty: 1, doc_id: zmz409_rk, pdf_page: 229, chunk_id: "zmz409_rk:229:02", eis: true}
+  - engine: ЗМЗ-40905.10
+    code: F12
+    parts:
+      - {designation: "407.3705", name: "Катушка зажигания", qty: 1, doc_id: zmz409_rk, pdf_page: 76, chunk_id: "zmz409_rk:076:01", eis: false}
+      - {designation: "409060.3707000-10", name: "Свеча зажигания АУ14ДВРМ", qty: 1, doc_id: zmz409_rk, pdf_page: 77, chunk_id: "zmz409_rk:077:01", eis: false, category: "свеча зажигания", condition: "Допустимый вариант свечи: DR17YC, K6RTC или АУ14ДВРМ"}
+  - engine: ЗМЗ-40905.10
+    code: F14
+    parts:
+      - {designation: "406.1006085", name: "Прокладка крышки гидронатяжителя", qty: 2, doc_id: zmz409_rk, pdf_page: 229, chunk_id: "zmz409_rk:229:02", eis: true}
+      - {designation: "406.1006100-10", name: "Гидронатяжитель (для зубчатой или однорядной втулочной цепи)", qty: 1, doc_id: zmz409_rk, pdf_page: 46, chunk_id: "zmz409_rk:046:01", eis: true, condition: "Для привода распределительных валов с зубчатыми и однорядными втулочными цепями", preselect: false}
+  - engine: ЗМЗ-5234.10
+    code: F01
+    parts:
+      - {designation: "402.1007010", name: "Впускной клапан", qty: 1, doc_id: zmz5234_rk, pdf_page: 148, chunk_id: "zmz5234_rk:148:01", eis: true, category: "клапан"}
+      - {designation: "511.1007015", name: "Выпускной клапан", qty: 1, doc_id: zmz5234_rk, pdf_page: 148, chunk_id: "zmz5234_rk:148:01", eis: false, category: "клапан"}
+      - {designation: "511.1007074", name: "Комплект регулировочного винта клапана с гайкой", qty: 1, doc_id: zmz5234_rk, pdf_page: 148, chunk_id: "zmz5234_rk:148:01", eis: false}
+  - engine: ЗМЗ-5234.10
+    code: F03
+    parts:
+      - {designation: "20703А3.TVH.P6Q6", name: "Задний подшипник водяного насоса", qty: 1, doc_id: zmz5234_rk, pdf_page: 142, chunk_id: "zmz5234_rk:142:02", eis: false, condition: "Для исполнения 513.1307082-01, в таблице также указан 20703А3.P6Q6", preselect: false}
+      - {designation: "20803АК3.TVH.P6Q6", name: "Передний подшипник водяного насоса", qty: 1, doc_id: zmz5234_rk, pdf_page: 142, chunk_id: "zmz5234_rk:142:02", eis: false, condition: "Для исполнения 513.1307122-01, в таблице также указан 20803АК3.P6Q6", preselect: false}
+  - engine: ЗМЗ-5234.10
+    code: F13
+    parts:
+      - {designation: "2108-1117010-03", name: "Фильтр тонкой очистки топлива (неразборный)", qty: 1, doc_id: zmz5234_rk, pdf_page: 36, chunk_id: "zmz5234_rk:036:01", eis: true, condition: "Для неразборной конструкции: 2108-1117010-03 или 4021.1117010"}
+      - {designation: "К-135МУ", name: "Карбюратор", qty: 1, doc_id: zmz5234_rk, pdf_page: 36, chunk_id: "zmz5234_rk:036:01", eis: false}
+  - engine: ЯМЗ-236М2
+    code: F01
+    parts:
+      - {designation: "236-1007010-В2", name: "Впускной клапан", qty: 1, doc_id: yamz236_rk, pdf_page: 115, chunk_id: "yamz236_rk:115:01", eis: true, category: "клапан"}
+      - {designation: "236-1007015-В6", name: "Выпускной клапан", qty: 1, doc_id: yamz236_rk, pdf_page: 115, chunk_id: "yamz236_rk:115:01", eis: true, category: "клапан"}
+  - engine: ЯМЗ-236М2
+    code: F02
+    parts:
+      - {designation: "236-1011048-Б", name: "Редукционный клапан масляного насоса", qty: 1, doc_id: yamz236_rk, pdf_page: 141, chunk_id: "yamz236_rk:141:01", eis: true, category: "клапан"}
+      - {designation: "236-1012010-А3", name: "Масляный фильтр", qty: 1, doc_id: yamz236_rk, pdf_page: 231, chunk_id: "yamz236_rk:231:01", eis: true, category: "фильтр масляный"}
+  - engine: ЯМЗ-236М2
+    code: F03
+    parts:
+      - {designation: "236-1307010-Б2", name: "Водяной насос с торцовым уплотнением «КАСО»", qty: 1, doc_id: yamz236_re, pdf_page: 145, chunk_id: "yamz236_re:145:02", eis: true, category: "насос водяной", condition: "С торцовым уплотнением фирмы «КАСО», взаимозаменяем с насосом прежней конструкции"}
+      - {designation: "ТС107-06М", name: "Термостат с дренажным клапаном", qty: 1, doc_id: yamz236_re, pdf_page: 150, chunk_id: "yamz236_re:150:02", eis: false, category: "термостат", condition: "С дренажным клапаном: Т117-06 или ТС107-06М"}
+  - engine: ЯМЗ-236М2
+    code: F07
+    parts:
+      - {designation: "236-1701040-А", name: "Крышка первичного вала коробки передач", qty: 1, doc_id: yamz236_re, pdf_page: 137, chunk_id: "yamz236_re:137:01", eis: true, condition: "КП до изменения", preselect: false}
+      - {designation: "236Н-1701027-Б", name: "Первичный вал коробки передач с трубкой в сборе", qty: 1, doc_id: yamz236_re, pdf_page: 137, chunk_id: "yamz236_re:137:01", eis: false, condition: "КП до изменения", preselect: false}
+      - {designation: "2381.1701040", name: "Крышка первичного вала коробки передач", qty: 1, doc_id: yamz236_re, pdf_page: 137, chunk_id: "yamz236_re:137:01", eis: true, condition: "КП после изменения", preselect: false}
+      - {designation: "2381.1701025", name: "Первичный вал коробки передач с задним подшипником и трубкой в сборе", qty: 1, doc_id: yamz236_re, pdf_page: 137, chunk_id: "yamz236_re:137:01", eis: false, condition: "КП после изменения", preselect: false}
+  - engine: ЯМЗ-536
+    code: F01
+    parts:
+      - {designation: "5340.1007010", name: "Впускной клапан", qty: 1, doc_id: yamz536_rk, pdf_page: 252, chunk_id: "yamz536_rk:252:02", eis: true, category: "клапан"}
+      - {designation: "5340.1007012", name: "Выпускной клапан", qty: 1, doc_id: yamz536_rk, pdf_page: 252, chunk_id: "yamz536_rk:252:02", eis: true, category: "клапан"}
+  - engine: ЯМЗ-536
+    code: F03
+    parts:
+      - {designation: "5340.1307048", name: "Прокладка водяного насоса", qty: 1, doc_id: yamz536_rk, pdf_page: 270, chunk_id: "yamz536_rk:270:03", eis: true}
+      - {designation: "658.1306054-01", name: "Уплотнитель термостата", qty: 2, doc_id: yamz536_rk, pdf_page: 266, chunk_id: "yamz536_rk:266:03", eis: true}
+      - {designation: "ТС 107-1306100-05М", name: "Термостат с дренажным клапаном", qty: 2, doc_id: yamz536_re, pdf_page: 50, chunk_id: "yamz536_re:050:01", eis: false, category: "термостат", condition: "С дренажным клапаном: Т 117-1306100-05 или ТС 107-1306100-05М"}
+  - engine: ЯМЗ-536
+    code: F05
+    parts:
+      - {designation: "5340.1308170-10", name: "Ремень привода вентилятора и водяного насоса", qty: 1, doc_id: yamz536_re, pdf_page: 103, chunk_id: "yamz536_re:103:01", eis: true, category: "ремень", condition: "Для привода вентилятора и водяного насоса, если крыльчатка установлена на двигателе", preselect: false}
+      - {designation: "5340.3701170-10", name: "Ремень привода генератора (без кондиционера)", qty: 1, doc_id: yamz536_re, pdf_page: 103, chunk_id: "yamz536_re:103:01", eis: true, category: "ремень", condition: "На двигателях без компрессора кондиционера, в комплектности с приводом вентилятора", preselect: false}
+  - engine: ЯМЗ-536
+    code: F09
+    parts:
+      - {designation: "5340.1118325", name: "Прокладка трубки турбокомпрессора", qty: 2, doc_id: yamz536_rk, pdf_page: 483, chunk_id: "yamz536_rk:483:03", eis: true}
+      - {designation: "536.1118010", name: "Турбокомпрессор", qty: 1, doc_id: yamz536_re, pdf_page: 49, chunk_id: "yamz536_re:049:01", eis: true, category: "турбокомпрессор", condition: "Для исполнения 536.1118010, в руководстве также указан 536.1118010-01", preselect: false}
+      - {designation: "536.1118158", name: "Прокладка турбокомпрессора", qty: 1, doc_id: yamz536_rk, pdf_page: 483, chunk_id: "yamz536_rk:483:03", eis: true}
+  - engine: ЯМЗ-536
+    code: F11
+    parts:
+      - {designation: "5340.1213027", name: "Прокладка трубки рециркуляции", qty: 1, doc_id: yamz536_rk, pdf_page: 548, chunk_id: "yamz536_rk:548:03", eis: true}
+      - {designation: "5340.1213034", name: "Прокладка заслонки EGR и отводящего патрубка", qty: 2, doc_id: yamz536_rk, pdf_page: 462, chunk_id: "yamz536_rk:462:03", eis: true}
+      - {designation: "5340.1213015", name: "Заслонка рециркуляции отработавших газов", qty: 1, doc_id: yamz536_re, pdf_page: 51, chunk_id: "yamz536_re:051:01", eis: false}
