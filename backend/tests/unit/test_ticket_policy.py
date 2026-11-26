@@ -101,7 +101,7 @@ def test_low_and_default_urgency() -> None:
 
 @pytest.mark.parametrize(
     ("session_index", "error"),
-    [(0, "Проверка не выявила дефект"), (-1, "Проверка не состоялась")],
+    [(0, "Значимых отклонений нет"), (-1, "Сбой записи — заявка недоступна")],
 )
 def test_ticket_blocked_for_normal_and_failed_checks(
     vehicles: dict[str, Vehicle],
@@ -182,9 +182,7 @@ def test_preliminary_ticket_requires_confirmed_inspection(
 
     for confirmed in (False, True):
         if not confirmed:
-            with pytest.raises(
-                TicketPolicyError, match="Подтвердите, что осмотр выявил дефект"
-            ):
+            with pytest.raises(TicketPolicyError, match="Подтвердите осмотр"):
                 build_ticket_request(
                     vehicle,
                     session,

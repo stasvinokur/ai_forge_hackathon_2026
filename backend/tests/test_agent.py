@@ -174,7 +174,7 @@ async def _run(
     question: str,
     *,
     vehicle_id: str = "T792HO98",
-    session_id: str = "S-0043",
+    session_id: str | None = "S-0043",
     inspection_confirmed: bool = False,
 ) -> list[AgentEvent]:
     return [
@@ -372,11 +372,26 @@ async def test_f02_uses_diagnosis_norms_without_search(
         for norm in norms
     ]
     answer = _data(events, "answer")
-    assert answer["sections"] == {
-        "observations": "Отклонение F02.",
-        "checks": checks,
-        "limitations": limitations,
-    }
+    sections = answer["sections"]
+    assert isinstance(sections, dict)
+    assert sections["observations"] == "Отклонение F02."
+    assert sections["limitations"] == limitations
+    checked = sections["checks"]
+    assert isinstance(checked, dict) and isinstance(checked["steps"], list)
+    (step,) = checked["steps"]
+    assert isinstance(step, dict) and step["text"] == checks
+    assert isinstance(step["citations"], list)
+    (citation,) = step["citations"]
+    assert isinstance(citation, dict)
+    excerpt = citation["excerpt"]
+    source_text = next(
+        item.text
+        for item in pages.read_page(chunk.split(":")[0], page, engine)
+        if item.chunk_id == chunk
+    )
+    assert (
+        isinstance(excerpt, str) and 0 < len(excerpt) <= 160 and excerpt in source_text
+    )
     assert answer["citations"] == [
         {
             "chunk_id": chunk,
@@ -444,34 +459,123 @@ async def test_norm_requires_matching_code_and_quote_on_referenced_page(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_source", [True, False])
+@pytest.mark.parametrize(
+    ("question", "operation_decision"),
+    [
+        ("Можно ли своим ходом?", False),
+        ("Машину с таким результатом сегодня можно выпустить на маршрут?", False),
+        ("Ей сегодня опять под погрузку, с этим результатом это допустимо?", True),
+    ],
+)
 async def test_c2_drive_question(
-    repo: JsonVehicleRepo, pages: IndexedManualPages, has_source: bool
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+    question: str,
+    operation_decision: bool,
 ) -> None:
-    if has_source:
-        final = _direct_final(
-            "Для решения о перегоне сначала проверьте давление масла. Норма на прогретом двигателе — 400–700 кПа при 2100 об/мин.",
-            PRESSURE,
-        )
-    else:
-        final = _call(
+    bench_id = "yamz236_rk:268:01"
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call("read_page", doc_id="yamz236_rk", pdf_page=268),
+        _call(
             "final_answer",
             kind="direct",
-            sections={},
-            evidence_ids=[],
-            refusal_reason="Допуск к перегону не найден.",
-        )
-    llm = ScriptedLLM(
-        _call("search_manual", query="давление масла при эксплуатации"), final
+            operation_decision=operation_decision,
+            sections={"answer": "Двигатель нужно разобрать."},
+            evidence_ids=[bench_id],
+        ),
     )
-    events = await _run(_make_agent(repo, pages, llm), "Можно ли своим ходом?")
+    events = await _run(_make_agent(repo, pages, llm), question)
+    answer = _data(events, "answer")
+    assert {"get_diagnosis", "get_vehicle_history"} <= llm.tools[0]
+    assert _data(events, "verdict")["anomaly_type"] == "F02"
+    assert (
+        json.loads(llm.tool_messages()[-1])[0]["source_mode"] == "стендовые испытания"
+    )
+    assert answer["kind"] == "direct" and answer["citations"] == []
+    assert "Решение принимает главный механик" in str(answer["sections"])
+    assert answer["refusal_reason"] == "insufficient_data"
+
+
+@pytest.mark.asyncio
+async def test_zmz_operating_rules_stay_with_vehicle_engine(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    events = await _run(
+        _make_agent(repo, pages, ScriptedLLM(_direct_final("Проверьте руководство."))),
+        "Сработал сигнализатор перегрева. Можно ли своим ходом?",
+        vehicle_id="K484EP47",
+        session_id=None,
+    )
     answer = _data(events, "answer")
     assert answer["kind"] == "direct"
-    if has_source:
-        assert answer["citations"] and answer["refusal_reason"] is None
-    else:
-        assert "Данных недостаточно" in str(answer["sections"])
-        assert answer["refusal_reason"] == "insufficient_data"
+    assert "немедленно остановить двигатель" in str(answer["sections"])
+    assert answer["citations"] == [
+        {
+            "designation": "Руководство по эксплуатации, техническому обслуживанию и ремонту двигателей ЗМЗ-40904.10 и ЗМЗ-40905.10",
+            "pdf_page": 91,
+            "doc_id": "zmz409_rk",
+            "chunk_id": "zmz409_rk:091:01",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_history_uses_selected_vehicle_and_keeps_observations(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    llm = ScriptedLLM(
+        _call("get_vehicle_history"),
+        _direct_final(
+            "По истории проверок свист ремня сохраняется с F04 до текущей F05."
+        ),
+    )
+    ml = FixtureML(repo)
+    events = await _run(
+        _make_agent(repo, pages, llm, ml=ml),
+        "Что было раньше с этой машиной? Есть ли связь с текущей проверкой?",
+        vehicle_id="P348EE78",
+        session_id="S-0035",
+    )
+    history = json.loads(llm.tool_messages()[0])
+    assert {row["vehicle_id"] for row in history} == {"P348EE78"}
+    assert [(row["session_id"], row["anomaly_type"]) for row in history] == [
+        ("S-0033", None),
+        ("S-0034", "F04"),
+        ("S-0035", "F05"),
+    ]
+    assert "Ремённый привод" in history[1]["anomaly_title"]
+    assert (
+        "<sensor_data>" in history[2]["description"]
+        and "свист ремня" in history[2]["description"]
+    )
+    assert not ml.calls and "draft_ticket" not in llm.tools[0]
+    assert _data(events, "answer")["refusal_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_verifier_removes_broken_diameter_step_and_preserves_flow(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    source = "zmz5234_rk:041:01"
+    text = (
+        "1. Проверить диаметр распылителя — Ø 0,7+[не найдено в руководстве].\n"
+        "2. Проверить пропускную способность главного топливного жиклёра — 310±4 см³/мин."
+    )
+    llm = ScriptedLLM(
+        _call("read_page", doc_id="zmz5234_rk", pdf_page=41),
+        _direct_final(text, source),
+        _direct_final(text, source),
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm),
+        "Как проверять распылитель и главный жиклёр?",
+        vehicle_id="Y652CK98",
+        session_id="S-0133",
+    )
+    answer = str(_data(events, "answer")["sections"])
+    assert "310±4 см³/мин" in answer and "точное значение" in answer.casefold()
+    assert "стр. 41" in answer and "распылителя" not in answer and "0,7+" not in answer
 
 
 @pytest.mark.asyncio
@@ -586,7 +690,10 @@ async def test_code_refuses_before_llm_or_search(
 ) -> None:
     llm, search = ScriptedLLM(), FixtureSearch()
     events = await _run(
-        _make_agent(repo, pages, llm, search=search), question, vehicle_id=vehicle
+        _make_agent(repo, pages, llm, search=search),
+        question,
+        vehicle_id=vehicle,
+        session_id=None,
     )
     answer = _data(events, "answer")
     assert answer["refusal_reason"] == reason
@@ -602,7 +709,10 @@ async def test_component_question_can_explain_inapplicability_with_a_source(
 ) -> None:
     agent = _make_agent(repo, pages, ScriptedLLM())
     events = await _run(
-        agent, "Подскажи, как проверить турбокомпрессор?", vehicle_id="C933KX98"
+        agent,
+        "Подскажи, как проверить турбокомпрессор?",
+        vehicle_id="C933KX98",
+        session_id="S-0164",
     )
     answer = _data(events, "answer")
     assert answer["refusal_reason"] is None
@@ -699,7 +809,10 @@ async def test_direct_answer_uses_only_the_answer_section(
         _call(
             "final_answer",
             kind="direct",
-            sections={"answer": "Норма 400–700 кПа.", "limitations": "Не нужно 777 кПа."},
+            sections={
+                "answer": "Норма 400–700 кПа.",
+                "limitations": "Не нужно 777 кПа.",
+            },
             evidence_ids=[PRESSURE],
         ),
     )
@@ -709,7 +822,7 @@ async def test_direct_answer_uses_only_the_answer_section(
 
 
 @pytest.mark.asyncio
-async def test_final_answer_has_one_repair_and_redaction_within_six_rounds(
+async def test_final_answer_removes_unverified_step_after_retry_within_six_rounds(
     repo: JsonVehicleRepo, pages: IndexedManualPages
 ) -> None:
     llm = ScriptedLLM(
@@ -729,7 +842,8 @@ async def test_final_answer_has_one_repair_and_redaction_within_six_rounds(
         "999 кПа" in message and "unknown" in message for message in llm.tool_messages()
     )
     assert _data(events, "answer")["sections"] == {
-        "answer": "Норма 400–700 кПа. Выдуманное давление [не найдено в руководстве]."
+        "answer": "Норма 400–700 кПа.\n\nШаг с непроверенной величиной пропущен. "
+        "Точное значение — по руководству, 236-3902150-Б РЭ, стр. 19."
     }
     assert _data(events, "done")["rounds"] == 6
 

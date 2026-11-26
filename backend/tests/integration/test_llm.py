@@ -16,6 +16,7 @@ from mechanic.application.ports import (
     LLMPort,
     LLMTool,
     LLMToolCall,
+    LLMUnavailableError,
     LLMUsage,
 )
 from mechanic.infrastructure.llm import OllamaOpenAICompatLLM, TemplateLLM
@@ -363,7 +364,18 @@ async def test_authorization_is_masked_in_debug_and_http_errors(
 @pytest.mark.asyncio
 async def test_template_llm() -> None:
     port: LLMPort = TemplateLLM()
-    result = await port.chat(_PROMPT, [_FINAL])
-    assert result.content == "Языковая модель отключена."
-    assert result.tool_calls == ()
-    assert result.usage == LLMUsage(0, 0, 0, Decimal(0))
+    with pytest.raises(LLMUnavailableError, match="модель отключена"):
+        await port.chat(_PROMPT, [_FINAL])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "missing_model"])
+async def test_ollama_reports_unavailable_model(failure: str) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if failure == "timeout":
+            raise httpx.ReadTimeout("timeout", request=request)
+        return httpx.Response(404, json={"error": "model not found"})
+
+    async with aclosing(_mock_adapter(handle)) as adapter:
+        with pytest.raises(LLMUnavailableError):
+            await adapter.chat(_PROMPT)

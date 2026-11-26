@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -222,8 +223,10 @@ async def _draft_id(service: MechanicService) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recover_during_send", [False, True])
 async def test_concurrent_and_repeated_confirmation_send_one_post(
     workshop: Workshop,
+    recover_during_send: bool,
 ) -> None:
     service, toir = workshop.service, workshop.toir
     draft_id = await _draft_id(service)
@@ -238,6 +241,15 @@ async def test_concurrent_and_repeated_confirmation_send_one_post(
         await toir.entered.wait()
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         assert next(iter(done)).result().state == TicketState.SENDING
+        if recover_during_send:
+            with workshop.database.connect() as conn:
+                conn.execute(
+                    "UPDATE ticket_drafts SET sending_at = ? WHERE draft_id = ?",
+                    ((datetime.now(UTC) - timedelta(minutes=3)).isoformat(), draft_id),
+                )
+            payload = toir.requests[0]
+            state = service.session_state(payload.vehicle_id, payload.session_id)
+            assert state.draft is not None and state.draft.state == TicketState.UNKNOWN
         toir.release.set()
     workshop.diagnostics.barrier = None
     created = await service.confirm_ticket(draft_id, 1, user=_USER)
@@ -246,10 +258,13 @@ async def test_concurrent_and_repeated_confirmation_send_one_post(
     with pytest.raises(DraftConflict, match="По этой проверке"):
         await service.confirm_ticket(competing_id, 1, user=_USER)
     assert len(toir.requests) == 1
-    assert [entry.event for entry in service.audit_list()][:2] == [
-        "ticket_created",
-        "ticket_sending",
-    ]
+    expected_audit = ["ticket_created"]
+    if recover_during_send:
+        expected_audit.append("ticket_unknown")
+    expected_audit.append("ticket_sending")
+    assert [entry.event for entry in service.audit_list()][
+        : len(expected_audit)
+    ] == expected_audit
 
 
 @pytest.mark.asyncio
@@ -266,6 +281,10 @@ async def test_urgency_edit_invalidates_approval_and_requires_new_revision(
             "UPDATE ticket_drafts SET state = 'approved' WHERE draft_id = ?",
             (draft_id,),
         )
+    snapshot = service.session_state(
+        original.payload.vehicle_id, original.payload.session_id
+    )
+    assert snapshot.draft is not None and snapshot.draft.state == TicketState.APPROVED
 
     revised = service.update_draft(
         draft_id, 1, user=_USER, urgency_override=Urgency.LOW
@@ -472,7 +491,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         SQLiteAuthStore(database).append(_USER.login, "login", {})
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (5,)
         tables = {
             name
             for (name,) in conn.execute(
@@ -484,6 +503,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         "consents",
         "audit_log",
         "chat_messages",
+        "diagnosis_snapshots",
         "ticket_drafts",
         "tickets",
     }

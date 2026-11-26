@@ -164,7 +164,7 @@ def test_fusion_guarantees_top_two_and_fills_remaining_slots_by_rrf(
 async def test_hybrid_ranks_only_chunks_of_selected_engine(
     corpus: tuple[Path, Path, list[ChunkRecord]],
 ) -> None:
-    index, manuals, _ = corpus
+    index, manuals, chunks = corpus
 
     def handle(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
@@ -189,6 +189,16 @@ async def test_hybrid_ranks_only_chunks_of_selected_engine(
     assert hits[0].context == "Моменты затяжки"
     assert hits[0].score == pytest.approx(1 / 61 + 1 / 62)
     assert hits[-1].score == pytest.approx(1 / 61)
+    lexical = Bm25Index(
+        [chunk["search_text"] for chunk in chunks if _ZMZ in chunk["engines"]]
+    )
+    lexical_scores = dict(lexical.rank(_QUERY))
+    assert [hit.bm25_score for hit in hits] == [
+        lexical_scores.get(index, 0.0) for index in range(3)
+    ]
+    assert [hit.cosine_similarity for hit in hits] == pytest.approx(
+        [0.8, 0.6, 0.914], abs=0.001
+    )
 
 
 @pytest.mark.asyncio
@@ -211,6 +221,9 @@ async def test_ollama_unavailable_keeps_engine_specific_bm25_scores(
     )
     assert [hit.pdf_pages for hit in hits] == [(137,), (138,)]
     assert [hit.score for hit in hits] == [score for _, score in lexical.rank(_QUERY)]
+    assert all(
+        hit.cosine_similarity is None and hit.bm25_score == hit.score for hit in hits
+    )
     assert any(
         record.levelno == logging.WARNING
         and "Ollama недоступен" in record.message

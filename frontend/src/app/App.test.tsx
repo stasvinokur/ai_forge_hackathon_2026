@@ -17,6 +17,10 @@ function openPage(path: string, user: SessionUser | null, overrides: Partial<Mec
     logout: vi.fn().mockResolvedValue(undefined),
     listVehicles: vi.fn().mockResolvedValue([]),
     getVehicle: vi.fn(),
+    getSessionState: vi.fn(),
+    getVehicleHistory: vi.fn(),
+    getFleet: vi.fn().mockResolvedValue({ counts: { normal: 0, attention: 0, quarantine: 0, in_repair: 0 }, vehicles: [] }),
+    listAudit: vi.fn().mockResolvedValue([]),
     chat: vi.fn(),
     getChatMessages: vi.fn().mockResolvedValue([]),
     getPdfPage: vi.fn(),
@@ -30,10 +34,15 @@ function openPage(path: string, user: SessionUser | null, overrides: Partial<Mec
   return api
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 test.each([
   ['/fleet', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/fleet/O263CH47', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/fleet/audit', mechanic, '/mechanic', 'Рабочее место механика'],
   ['/mechanic', chief, '/fleet', 'Парк техники'],
   ['/', chief, '/fleet', 'Парк техники'],
   ['/consent', mechanic, '/mechanic', 'Рабочее место механика'],
@@ -41,10 +50,28 @@ test.each([
   ['/mechanic', null, '/login', 'Вход в систему'],
   ['/fleet', { ...mechanic, consentGranted: false }, '/consent', 'Согласие на обработку персональных данных'],
 ] as const)('AuthGuard открывает %s для %j по маршруту %s', async (path, user, destination, title) => {
-  openPage(path, user)
+  const api = openPage(path, user)
 
   expect(await screen.findByRole('heading', { name: title })).toBeTruthy()
   expect(window.location.pathname).toBe(destination)
+  if (user?.role === 'mechanic') {
+    expect(api.getFleet).not.toHaveBeenCalled()
+    expect(api.getVehicleHistory).not.toHaveBeenCalled()
+    expect(api.listAudit).not.toHaveBeenCalled()
+  }
+})
+
+test('401 рабочего API сбрасывает сохранённую сессию и открывает вход', async () => {
+  window.history.replaceState(null, '', '/mechanic')
+  const fetcher = vi.fn(async (path: RequestInfo | URL) => path === '/api/auth/me'
+    ? Response.json({ login: mechanic.login, role: mechanic.role, consent_granted: true })
+    : Response.json({ detail: 'Требуется вход.' }, { status: 401 }))
+  vi.stubGlobal('fetch', fetcher)
+
+  render(<App />)
+  expect(await screen.findByRole('heading', { name: 'Вход в систему' })).toBeTruthy()
+  expect(window.location.pathname).toBe('/login')
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(['/api/auth/me', '/api/vehicles'])
 })
 
 test.each([

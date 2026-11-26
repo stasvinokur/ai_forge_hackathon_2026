@@ -137,6 +137,36 @@ def test_table_units_come_from_context(real_pages: IndexedManualPages) -> None:
     assert len(mismatched.unsupported_numbers) == 2
 
 
+def test_pressure_list_inherits_units_and_checks_each_range(
+    real_pages: IndexedManualPages,
+) -> None:
+    (chunk,) = real_pages.read_page("yamz236_re", 8, "ЯМЗ-236М2")
+    answer = (
+        "Давления открытия клапанов системы смазки (кПа): "
+        "редукционный клапан 700–800; предохранительный клапан 100–130; "
+        "дифференциальный клапан 520–560; перепускной клапан 180–230."
+    )
+    assert verify_answer(answer, cited_chunk_ids=[chunk.chunk_id], evidence=[chunk]).ok
+    result = verify_answer(
+        answer.replace("520–560", "520–561"),
+        cited_chunk_ids=[chunk.chunk_id],
+        evidence=[chunk],
+    )
+    assert [item.text for item in result.unsupported_numbers] == ["520–561"]
+
+
+def test_diameter_tolerance_and_flow_rate_are_read_from_table_rows(
+    real_pages: IndexedManualPages,
+) -> None:
+    (chunk,) = real_pages.read_page("zmz5234_rk", 41, "ЗМЗ-5234.10")
+    result = verify_answer(
+        "Диаметр Ø 0,7+0,045 мм. Пропускная способность главного топливного жиклёра 310±4 см³/мин.",
+        cited_chunk_ids=[chunk.chunk_id],
+        evidence=[chunk],
+    )
+    assert result.ok
+
+
 @pytest.mark.parametrize(
     ("doc", "page", "engine", "raw_value", "answer"),
     [

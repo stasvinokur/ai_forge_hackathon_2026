@@ -3,10 +3,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { ApiError } from '../application/ports'
 import type { MechanicApi } from '../application/ports'
 import type { AgentAnswer, AgentEvent, Verdict } from '../domain/agent'
+import type { SessionState } from '../domain/diagnosis'
 import type { TicketConfirmation, TicketDraft, TicketSummary } from '../domain/ticket'
 import type { VehicleCheck, VehicleDetail } from '../domain/vehicle'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
 import { App } from './App'
+import { fleetFixture, priorityVehicle } from './fleetFixtures'
 
 // jsdom не реализует открытие HTML-диалога в верхнем слое.
 if (!HTMLDialogElement.prototype.showModal) {
@@ -77,6 +79,11 @@ const directAnswer: AgentAnswer = {
   refusal_reason: null,
 }
 
+const emptyState: SessionState = {
+  verdict: null, injection_detected: false, inspection_confirmed: false,
+  ticket_allowed: false, ticket_block_reason: null, draft: null,
+}
+
 function chatEvents(...events: AgentEvent[]): MechanicApi['chat'] {
   return vi.fn(async function* () {
     yield* events
@@ -86,6 +93,9 @@ function chatEvents(...events: AgentEvent[]): MechanicApi['chat'] {
 
 function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO98') {
   window.history.replaceState(null, '', path)
+  const snapshots = new Map<string, SessionState>()
+  const chat = overrides.chat ?? chatEvents()
+  const confirmInspection = overrides.confirmInspection ?? vi.fn().mockResolvedValue({ inspection_confirmed: true })
   const api: MechanicApi = {
     getSession: vi.fn().mockResolvedValue({ login: 'mechanic', role: 'mechanic', consentGranted: true }),
     login: vi.fn(),
@@ -95,14 +105,46 @@ function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO
       vehicle, { ...vehicle, vehicle_id: 'H142OX78', garage_no: 'Г-113', triage: 'attention' },
     ]),
     getVehicle: vi.fn().mockResolvedValue(vehicle),
+    getSessionState: vi.fn(async ({ session_id }) => snapshots.get(session_id) ?? emptyState),
+    getVehicleHistory: vi.fn().mockResolvedValue({
+      vehicle, checks: vehicle.sessions, tickets: [],
+      trend: { points: vehicle.sessions, threshold: 0.5, grey_zone: [0.3, 0.5], observation: '' },
+    }),
+    getFleet: vi.fn(),
+    listAudit: vi.fn(),
     getChatMessages: vi.fn().mockResolvedValue([]),
     getPdfPage: vi.fn(),
-    confirmInspection: vi.fn().mockResolvedValue({ inspection_confirmed: true }),
     listTickets: vi.fn().mockResolvedValue([]),
     updateTicketDraft: vi.fn(),
     confirmTicketDraft: vi.fn(),
-    chat: chatEvents(),
     ...overrides,
+    confirmInspection: vi.fn(async (request, signal) => {
+      const result = await confirmInspection(request, signal)
+      const state = snapshots.get(request.session_id)
+      if (state?.verdict) snapshots.set(request.session_id, {
+        ...state, verdict: { ...state.verdict, inspection_confirmed: true },
+        inspection_confirmed: true, ticket_allowed: true, ticket_block_reason: null,
+      })
+      return result
+    }),
+    chat: vi.fn(async function* (request, signal) {
+      for await (const event of chat(request, signal)) {
+        const state = snapshots.get(request.session_id) ?? emptyState
+        if (event.event === 'verdict') {
+          const incoming = event.data
+          const reason = incoming.reasons.includes('Код требует проверки.')
+            ? 'Код не соответствует конструкции двигателя — заявка недоступна до решения главного механика'
+            : incoming.color === 'yellow_preliminary' ? 'Подтвердите осмотр' : null
+          snapshots.set(request.session_id, {
+            ...state, verdict: incoming, inspection_confirmed: incoming.inspection_confirmed,
+            ticket_allowed: incoming.color === 'red', ticket_block_reason: reason,
+          })
+        }
+        if (event.event === 'injection_warning') snapshots.set(request.session_id, { ...state, injection_detected: true })
+        if (event.event === 'ticket_draft') snapshots.set(request.session_id, { ...state, draft: event.data })
+        yield event
+      }
+    }),
   }
   render(<App api={api} />)
   return api
@@ -121,14 +163,179 @@ async function ask(question: string) {
   fireEvent.click(send)
 }
 
+class FakeSpeechRecognition {
+  static instance: FakeSpeechRecognition
+  lang = ''
+  continuous = true
+  interimResults = false
+  onresult?: (event: { results: Array<{ 0: { transcript: string }; isFinal: boolean }> }) => void
+  onerror?: (event: { error: string }) => void
+  onend?: () => void
+  start = vi.fn()
+  stop = vi.fn()
+  abort = vi.fn()
+
+  constructor() {
+    FakeSpeechRecognition.instance = this
+  }
+
+  result(transcript: string, isFinal: boolean) {
+    this.onresult?.({ results: [{ 0: { transcript }, isFinal }] })
+  }
+}
+
+function enableSpeech(name: 'SpeechRecognition' | 'webkitSpeechRecognition' = 'webkitSpeechRecognition') {
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal(name, FakeSpeechRecognition)
+}
+
+async function startVoiceInput() {
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Голосовой ввод' })
+  await waitFor(() => expect(button.disabled).toBe(false))
+  fireEvent.click(button)
+  return FakeSpeechRecognition.instance
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+test.each([
+  ['webkitSpeechRecognition', 'получить результат диагностики'],
+  ['SpeechRecognition', 'создай заявку'],
+] as const)('показывает промежуточный текст и отправляет вопрос из %s через 1,5 с', async (name, message) => {
+  enableSpeech(name)
+  const api = openPage()
+  const recognition = await startVoiceInput()
+  vi.useFakeTimers()
+  expect(recognition.start).toHaveBeenCalledOnce()
+  expect(recognition.lang).toBe('ru-RU')
+  expect(recognition.interimResults).toBe(true)
+  expect(recognition.continuous).toBe(false)
+  expect(screen.getByText('Идёт запись…')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Остановить' })).toBeTruthy()
+
+  const question = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Вопрос агенту' })
+  const interim = message.split(' ')[0]
+  act(() => recognition.result(interim, false))
+  expect(question.value).toBe(interim)
+  expect(api.chat).not.toHaveBeenCalled()
+
+  act(() => {
+    recognition.result(message, true)
+    recognition.onend?.()
+  })
+  expect(question.value).toBe(message)
+  expect(screen.queryByText('Идёт запись…')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Отмена' })).toBeTruthy()
+  await act(async () => { vi.advanceTimersByTime(1499) })
+  expect(api.chat).not.toHaveBeenCalled()
+  await act(async () => { vi.advanceTimersByTime(1) })
+  expect(api.chat).toHaveBeenCalledExactlyOnceWith({
+    vehicle_id: vehicle.vehicle_id, session_id: latest.session_id, message, draft_requested: false,
+  }, expect.any(AbortSignal))
+  expect(question.value).toBe('')
+})
+
+test('останавливает запись и оставляет распознанный вопрос после отмены автоотправки', async () => {
+  enableSpeech()
+  const api = openPage()
+  const recognition = await startVoiceInput()
+  vi.useFakeTimers()
+  fireEvent.click(screen.getByRole('button', { name: 'Остановить' }))
+  expect(recognition.stop).toHaveBeenCalledOnce()
+
+  const message = 'Как проверить давление масла?'
+  act(() => {
+    recognition.result(message, true)
+    recognition.onend?.()
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+  await act(async () => { vi.advanceTimersByTime(1500) })
+  expect(api.chat).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'Отмена' })).toBeNull()
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Вопрос агенту' }).value).toBe(message)
+})
+
+test('добавляет распознанную речь к черновику и отменяет автоотправку при редактировании', async () => {
+  enableSpeech()
+  const api = openPage()
+  const question = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Вопрос агенту' })
+  fireEvent.change(question, { target: { value: 'Подскажите,' } })
+  const recognition = await startVoiceInput()
+  vi.useFakeTimers()
+  act(() => {
+    recognition.result('как проверить масло?', true)
+    recognition.onend?.()
+  })
+  expect(question.value).toBe('Подскажите, как проверить масло?')
+
+  const edited = 'Подскажите, как проверить давление масла?'
+  fireEvent.change(question, { target: { value: edited } })
+  expect(screen.queryByRole('button', { name: 'Отмена' })).toBeNull()
+  await act(async () => { vi.advanceTimersByTime(1500) })
+  expect(api.chat).not.toHaveBeenCalled()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Отправить' })) })
+  expect(api.chat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: edited }), expect.any(AbortSignal))
+})
+
+test('скрывает кнопку и оставляет подсказку, если голосовой ввод не поддерживается', async () => {
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('SpeechRecognition', undefined)
+  vi.stubGlobal('webkitSpeechRecognition', undefined)
+  const api = openPage()
+  expect(await screen.findByText('Браузер не поддерживает голосовой ввод. Введите вопрос вручную.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Голосовой ввод' })).toBeNull()
+  await ask('Где проверить давление масла?')
+  expect(api.chat).toHaveBeenCalledOnce()
+})
+
+test('объясняет отказ в доступе к микрофону и не отправляет промежуточный текст', async () => {
+  enableSpeech()
+  const api = openPage()
+  const recognition = await startVoiceInput()
+  vi.useFakeTimers()
+  act(() => {
+    recognition.result('Где', false)
+    recognition.onerror?.({ error: 'not-allowed' })
+    recognition.onend?.()
+  })
+  expect(screen.getByRole('alert').textContent).toContain('Нет доступа к микрофону')
+  expect(screen.getByRole('button', { name: 'Голосовой ввод' })).toBeTruthy()
+  await act(async () => { vi.advanceTimersByTime(1500) })
+  expect(api.chat).not.toHaveBeenCalled()
+})
+
+test('объясняет ограничение HTTPS в небезопасном контексте', async () => {
+  enableSpeech()
+  vi.stubGlobal('isSecureContext', false)
+  openPage()
+  expect(await screen.findByText('Микрофон доступен только по HTTPS или на localhost.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Голосовой ввод' })).toBeNull()
+})
+
+test('прекращает запись при переходе к истории машины', async () => {
+  enableSpeech()
+  const api = openPage()
+  const recognition = await startVoiceInput()
+  fireEvent.click(screen.getByRole('tab', { name: 'История машины' }))
+  expect(recognition.abort).toHaveBeenCalledOnce()
+  await act(async () => {
+    recognition.result('Получить результат диагностики', true)
+    recognition.onend?.()
+  })
+  fireEvent.click(screen.getByRole('tab', { name: 'Диагностика' }))
+  expect(screen.queryByRole('button', { name: 'Отмена' })).toBeNull()
+  expect(api.chat).not.toHaveBeenCalled()
 })
 
 test('находит машину по госномеру и гаражному номеру, открывает последнюю проверку', async () => {
   const api = openPage({}, '/mechanic')
   await screen.findByRole('link', { name: /H142OX78/ })
+  const status = within(screen.getByRole('link', { name: /T792HO98/ })).getByText('Карантин')
+  expect(status.classList.contains('sr-only')).toBe(false)
   const search = screen.getByRole('searchbox', { name: 'Госномер или гаражный номер' })
 
   for (const query of ['г 112', 'Т792', 'T792']) {
@@ -147,6 +354,64 @@ test('находит машину по госномеру и гаражному 
   await diagnose()
   expect(api.chat).toHaveBeenCalledExactlyOnceWith({
     vehicle_id: 'T792HO98', session_id: 'S-0042', message: diagnosisLabel, draft_requested: false,
+  }, expect.any(AbortSignal))
+})
+
+test('вкладка истории показывает проверки, заявки, порог, серую зону и пропуск, а чат сохраняет вопрос', async () => {
+  const fixture = fleetFixture({ role: 'mechanic' })
+  fixture.createTicket()
+  const fetcher = vi.fn(async (url: RequestInfo | URL) => fixture.response(String(url)))
+  const { getVehicle, getVehicleHistory } = createMechanicApi(fetcher)
+  const api = openPage({ getVehicle, getVehicleHistory }, `/mechanic/${priorityVehicle.vehicle_id}`)
+  const question = 'что было раньше с этой машиной?'
+  const checks = await screen.findByRole('combobox', { name: 'Проверка' })
+  fireEvent.change(checks, { target: { value: 'S-004' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Вопрос агенту' }), { target: { value: question } })
+  expect(fetcher).not.toHaveBeenCalledWith(expect.stringMatching(/\/history$/), expect.anything())
+
+  const historyTab = screen.getByRole('tab', { name: 'История машины' })
+  fireEvent.click(historyTab)
+  expect(historyTab.getAttribute('aria-selected')).toBe('true')
+  expect(screen.queryByRole('textbox', { name: 'Вопрос агенту' })).toBeNull()
+  const panel = within(screen.getByRole('tabpanel', { name: 'История машины' }))
+  const table = within(await panel.findByRole('table', { name: 'История проверок' }))
+  expect(fetcher).toHaveBeenCalledWith(`/api/vehicles/${priorityVehicle.vehicle_id}/history`, expect.anything())
+
+  const row = within(table.getByRole('row', { name: /S-005/ }))
+  for (const value of ['Отклонение', 'F02 · Низкое давление масла', '0,92', /91\s*%/, 'Хорошее']) {
+    expect(row.getByRole('cell', { name: value })).toBeTruthy()
+  }
+  expect(row.getByRole('time').getAttribute('datetime')).toBe(priorityVehicle.last_checked_at)
+  const failed = within(table.getByRole('row', { name: /S-003/ }))
+  expect(failed.getByRole('cell', { name: 'Сбой записи' })).toBeTruthy()
+  expect(failed.getAllByRole('cell', { name: '—' })).toHaveLength(3)
+  expect(failed.getByRole('cell', { name: 'Плохое' })).toBeTruthy()
+
+  const tickets = within(panel.getByRole('region', { name: 'Заявки в ТОиР' }))
+  expect(tickets.getByText('TKT-0042')).toBeTruthy()
+  expect(tickets.getByText('Создана')).toBeTruthy()
+
+  const chart = panel.getByRole('figure', { name: 'Динамика показателя отклонения' })
+  for (const text of ['Показатель', 'Порог 0,5', 'Серая зона 0,3–0,5', /Сбой записи · S-003/, 'Показатель вырос с 0,39 до 0,92.']) {
+    expect(within(chart).getByText(text)).toBeTruthy()
+  }
+  expect(chart.querySelector('.trend-threshold')).toBeTruthy()
+  expect(chart.querySelector('.trend-grey-zone')).toBeTruthy()
+  expect(chart.querySelectorAll('.trend-gap')).toHaveLength(1)
+  expect(chart.querySelector('.recharts-line-curve')?.getAttribute('d')?.match(/M/g)).toHaveLength(2)
+  expect(chart.querySelectorAll('.recharts-line-dot')).toHaveLength(4)
+
+  fireEvent.keyDown(historyTab, { key: 'ArrowLeft' })
+  const diagnosisTab = screen.getByRole('tab', { name: 'Диагностика' })
+  expect(document.activeElement).toBe(diagnosisTab)
+  expect(diagnosisTab.getAttribute('aria-selected')).toBe('true')
+  expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Проверка' }).value).toBe('S-004')
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Вопрос агенту' }).value).toBe(question)
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Отправить' })
+  await waitFor(() => expect(send.disabled).toBe(false))
+  fireEvent.click(send)
+  expect(api.chat).toHaveBeenCalledExactlyOnceWith({
+    vehicle_id: priorityVehicle.vehicle_id, session_id: 'S-004', message: question, draft_requested: false,
   }, expect.any(AbortSignal))
 })
 
@@ -176,7 +441,7 @@ test.each([
   }
 })
 
-test('показывает предупреждение об инъекции, несовместимый код и источники у каждого шага', async () => {
+test('показывает жёлтое предупреждение, причину недоступности заявки и строковые шаги', async () => {
   openPage({
     chat: chatEvents(
       { event: 'verdict', data: { ...verdict, color: 'yellow_preliminary', reasons: ['Код требует проверки.'] } },
@@ -191,16 +456,17 @@ test('показывает предупреждение об инъекции, �
   })
   await diagnose()
 
-  expect((await screen.findByRole('alert')).textContent).toContain('В ответе ML обнаружен посторонний текст-команда')
+  const banner = await screen.findByRole('alert')
+  expect(banner.textContent).toContain('В ответе ML обнаружен посторонний текст-команда')
+  expect(banner.classList.contains('border-amber-600')).toBe(true)
   expect(screen.getByText('Код не соответствует конструкции двигателя')).toBeTruthy()
+  expect(await screen.findByText(/недоступна до решения главного механика/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: inspectionLabel })).toBeNull()
+  expect(screen.queryByRole('button', { name: ticketLabel })).toBeNull()
   expect(screen.getByText('Проверьте давление.')).toBeTruthy()
   expect(screen.getByText('Осмотрите фильтр.')).toBeTruthy()
   expect(screen.getByText('Замените фильтр.')).toBeTruthy()
-  for (const heading of ['Проверки', 'Ремонт']) {
-    const section = screen.getByRole('heading', { name: heading }).parentElement!
-    const steps = within(section).getAllByRole('listitem')
-    for (const step of steps) expect(within(step).getByRole('button', { name: citationLabel })).toBeTruthy()
-  }
+  expect(within(screen.getByRole('list', { name: 'Источники ответа' })).getByRole('button', { name: citationLabel })).toBeTruthy()
 })
 
 test('открывает создание черновика только после успешного подтверждения осмотра', async () => {
@@ -354,6 +620,68 @@ test('чип открывает PNG с фрагментом для подсве�
   expect(revoke).toHaveBeenCalledWith(imageUrl)
 })
 
+test('у каждого структурированного шага своя страница и дословная подсвеченная выдержка', async () => {
+  const second = { ...citation, doc_id: 'manual-second', designation: 'Второе руководство', pdf_page: 19, chunk_id: '2' }
+  const excerpts = ['Давление масла проверяют на прогретом двигателе.', 'Фильтр заменяют после осмотра.']
+  const fetcher = vi.fn(async () => new Response('png', { headers: { 'Content-Type': 'image/png' } }))
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:cited-page')
+    static revokeObjectURL = vi.fn()
+  })
+  openPage({
+    chat: chatEvents({ event: 'answer', data: {
+      kind: 'diagnostic', refusal_reason: null, citations: [citation, second],
+      sections: {
+        checks: { steps: [
+          { text: 'Измерьте давление.', citations: [{ ...citation, excerpt: excerpts[0] }] },
+          { text: 'Осмотрите фильтр.', citations: [{ ...second, excerpt: excerpts[1] }] },
+        ] },
+        repair: 'Замените засорившийся фильтр.',
+      },
+    } }),
+    getPdfPage: createMechanicApi(fetcher).getPdfPage,
+  })
+  await diagnose()
+  const checks = (await screen.findByRole('heading', { name: 'Проверки' })).parentElement!
+  const [firstStep, secondStep] = Array.from(checks.querySelectorAll('ol > li'))
+  expect(screen.getByText('Замените засорившийся фильтр.')).toBeTruthy()
+
+  for (const [index, step, source] of [[0, firstStep, citation], [1, secondStep, second]] as const) {
+    const label = `${source.designation}, стр. ${source.pdf_page}`
+    const chips = within(step as HTMLElement).getAllByRole('button')
+    expect(chips.map((chip) => chip.textContent)).toEqual([label])
+    fireEvent.click(chips[0])
+    const dialog = await screen.findByRole('dialog', { name: label })
+    expect(await within(dialog).findByRole('img', { name: `Страница руководства ${label}` })).toBeTruthy()
+    expect(within(dialog).getByText(excerpts[index]).tagName).toBe('MARK')
+    expect(fetcher).toHaveBeenNthCalledWith(index + 1,
+      `/api/pages/${source.doc_id}/${source.pdf_page}.png?${new URLSearchParams({ highlight: excerpts[index] })}`,
+      expect.anything(),
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Закрыть' }))
+  }
+})
+
+test('раскладывает расхождение нормативов по документу, странице и условию', async () => {
+  openPage({ chat: chatEvents({ event: 'answer', data: {
+    ...directAnswer, norms_conflict: [
+      { value: '421–461', unit: 'кПа', designation: 'Руководство А', pdf_page: 19, condition: 'Прогретый двигатель' },
+      { value: '500', unit: 'кПа', designation: 'Руководство Б', pdf_page: 286, condition: 'На стенде' },
+    ],
+  } }) })
+  await diagnose()
+  const table = await screen.findByRole('table', { name: 'Расхождение нормативов' })
+  expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
+    'Значение', 'Документ', 'Страница', 'Условие',
+  ])
+  expect(within(table).getAllByRole('row').slice(1).map((row) =>
+    within(row).getAllByRole('cell').map((cell) => cell.textContent),
+  )).toEqual([
+    ['421–461 кПа', 'Руководство А', '19', 'Прогретый двигатель'],
+    ['500 кПа', 'Руководство Б', '286', 'На стенде'],
+  ])
+})
+
 test('404 страницы PDF оставляет диалог открытым с понятной плашкой', async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ detail: 'PDF не загружен. Выполните make manuals.' }, { status: 404 }))
   openPage({ chat: chatEvents({ event: 'answer', data: directAnswer }), getPdfPage: createMechanicApi(fetcher).getPdfPage })
@@ -395,6 +723,7 @@ const draft: TicketDraft = {
   recommended_urgency: 'high',
   urgency: 'high',
   urgency_reason: 'Низкое давление масла может повредить двигатель.',
+  references_ui: [{ manual: citation.designation, pdf_page: citation.pdf_page, doc_id: 'manual-from-api' }],
   payload: {
     vehicle_id: vehicle.vehicle_id,
     session_id: latest.session_id,
@@ -415,6 +744,67 @@ const storedTicket: TicketSummary = {
   urgency: 'high', state: 'created', created_by: 'mechanic', created_at: latest.checked_at,
 }
 const confirmLabel = 'Подтвердить и отправить в ТОиР'
+
+test.each(['unknown', 'created'] as const)('восстанавливает осмотр, вердикт и карточку %s после открытия и перезагрузки', async (state) => {
+  const sessionId = 'S-0042'
+  const path = `/mechanic/${vehicle.vehicle_id}?session_id=${sessionId}`
+  const snapshot: SessionState = {
+    verdict: { ...verdict, session_id: sessionId, color: 'yellow_preliminary', inspection_confirmed: true },
+    injection_detected: true,
+    inspection_confirmed: true,
+    ticket_allowed: true,
+    ticket_block_reason: null,
+    draft: { ...draft, payload: { ...draft.payload, session_id: sessionId }, state, ticket_id: state === 'created' ? 'TKT-0001' : null },
+  }
+  const fetcher = vi.fn(async () => Response.json(snapshot))
+
+  for (let open = 0; open < 2; open++) {
+    const api = openPage({ getSessionState: createMechanicApi(fetcher).getSessionState }, path)
+    const card = await screen.findByRole('region', { name: 'Карточка заявки' })
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Проверка' }).value).toBe(sessionId)
+    expect(screen.getByRole('heading', { name: 'Предварительно: модель не уверена' })).toBeTruthy()
+    expect(screen.getByText('Дефект подтверждён осмотром.')).toBeTruthy()
+    expect(screen.getByText(/В ответе ML обнаружен посторонний текст-команда/)).toBeTruthy()
+    expect(within(card).getByText(state === 'created'
+      ? 'Заявка TKT-0001 создана'
+      : 'Результат отправки неизвестен, проверьте в ТОиР')).toBeTruthy()
+    for (const name of [ticketLabel, inspectionLabel, confirmLabel]) {
+      expect(screen.queryByRole('button', { name })).toBeNull()
+    }
+    expect(api.chat).not.toHaveBeenCalled()
+    cleanup()
+  }
+
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenLastCalledWith(`/api/vehicles/${vehicle.vehicle_id}/sessions/${sessionId}/state`,
+    expect.objectContaining({ credentials: 'include', cache: 'no-store', signal: expect.any(AbortSignal) }),
+  )
+})
+
+test('показывает сообщение о чужой проверке при 404 снимка', async () => {
+  const message = 'Проверка не найдена для этой машины.'
+  const api = openPage({ getSessionState: vi.fn().mockRejectedValue(new ApiError(404, message)) })
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', message)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: diagnosisLabel }).disabled).toBe(true)
+  expect(api.chat).not.toHaveBeenCalled()
+})
+
+test('показывает черновик по текстовой просьбе и ждёт отдельного подтверждения', async () => {
+  const api = openPage({
+    chat: chatEvents(
+      { event: 'verdict', data: verdict },
+      { event: 'ticket_draft', data: draft },
+    ),
+  })
+  const message = 'Подготовь черновик заявки'
+  await ask(message)
+  const card = await screen.findByRole('region', { name: 'Карточка заявки' })
+  expect(within(card).getByText(draft.payload.conclusion)).toBeTruthy()
+  expect(api.chat).toHaveBeenCalledExactlyOnceWith({
+    vehicle_id: vehicle.vehicle_id, session_id: latest.session_id, message, draft_requested: false,
+  }, expect.any(AbortSignal))
+  expect(api.confirmTicketDraft).not.toHaveBeenCalled()
+})
 
 async function reviewTicket(overrides: Partial<MechanicApi> = {}, ticket = draft) {
   const api = openPage({
@@ -448,7 +838,7 @@ test('показывает черновик в чате и открывает у
   fireEvent.click(within(card).getByRole('button', { name: citationLabel }))
   const dialog = await screen.findByRole('dialog', { name: citationLabel })
   await within(dialog).findByRole('alert')
-  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/pages/yamz236_rk/286.png', expect.anything())
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/pages/manual-from-api/286.png', expect.anything())
 })
 
 test('двойной клик отправляет одну заявку и показывает её номер в чате и истории', async () => {
@@ -470,10 +860,11 @@ test('двойной клик отправляет одну заявку и по
 
   complete(Response.json(created))
   const chat = screen.getByRole('region', { name: 'Чат с агентом' })
-  const history = screen.getByRole('region', { name: 'История машины' })
   expect(await within(chat).findByText('Заявка TKT-0001 создана')).toBeTruthy()
-  expect(within(history).getByText('TKT-0001')).toBeTruthy()
   expect(screen.queryByRole('button', { name: confirmLabel })).toBeNull()
+  fireEvent.click(screen.getByRole('tab', { name: 'История машины' }))
+  const history = screen.getByRole('tabpanel', { name: 'История машины' })
+  expect(await within(history).findByText('TKT-0001')).toBeTruthy()
   await waitFor(() => expect(stored).toHaveBeenCalledTimes(2))
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
@@ -482,16 +873,16 @@ test('показывает номер ранее созданной заявки
   const fetcher = vi.fn().mockResolvedValue(Response.json([storedTicket]))
   openPage({ listTickets: createMechanicApi(fetcher).listTickets })
   const chat = await screen.findByRole('region', { name: 'Чат с агентом' })
-  const history = screen.getByRole('region', { name: 'История машины' })
   expect(await within(chat).findByText('Заявка TKT-0001 создана')).toBeTruthy()
-  expect(within(history).getByText('TKT-0001')).toBeTruthy()
   expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/tickets?vehicle_id=T792HO98', expect.objectContaining({
     credentials: 'include', signal: expect.any(AbortSignal),
   }))
 
   fireEvent.change(screen.getByRole('combobox', { name: 'Проверка' }), { target: { value: 'S-0042' } })
   expect(within(screen.getByRole('region', { name: 'Чат с агентом' })).queryByText('Заявка TKT-0001 создана')).toBeNull()
-  expect(within(history).getByText('TKT-0001')).toBeTruthy()
+  fireEvent.click(screen.getByRole('tab', { name: 'История машины' }))
+  const history = screen.getByRole('tabpanel', { name: 'История машины' })
+  expect(await within(history).findByText('TKT-0001')).toBeTruthy()
 })
 
 test('смена срочности сохраняет новую ревизию и ждёт отдельного подтверждения', async () => {
@@ -543,6 +934,33 @@ test('после failed показывает ошибку и требует по
   fireEvent.click(send)
   expect(confirmTicketDraft).toHaveBeenNthCalledWith(2, 'draft-1', { revision: 2 })
   expect(await screen.findByText('Заявка TKT-0001 создана')).toBeTruthy()
+})
+
+test('502 при перепроверке оставляет черновик для отдельного подтверждения', async () => {
+  const fetcher = vi.fn(async () => Response.json({ detail: 'Сервис диагностики недоступен.' }, { status: 502 }))
+  const { card } = await reviewTicket({ confirmTicketDraft: createMechanicApi(fetcher).confirmTicketDraft })
+  fireEvent.click(within(card).getByRole('button', { name: confirmLabel }))
+  expect((await within(card).findByRole('alert')).textContent).toContain('Заявка не отправлена')
+  expect(within(card).queryByText(/Результат отправки неизвестен/)).toBeNull()
+  expect(within(card).getByRole<HTMLButtonElement>('button', { name: confirmLabel }).disabled).toBe(false)
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+test('при потере ответа читает снимок и показывает созданную заявку без повторного POST', async () => {
+  const snapshot: SessionState = { ...emptyState, verdict, ticket_allowed: true, draft }
+  const getSessionState = vi.fn(async () => snapshot)
+  const confirmTicketDraft = vi.fn(async () => {
+    snapshot.draft = { ...draft, state: 'created', ticket_id: 'TKT-0001' }
+    throw new TypeError()
+  })
+  openPage({ getSessionState, confirmTicketDraft })
+  const card = await screen.findByRole('region', { name: 'Карточка заявки' })
+  fireEvent.click(within(card).getByRole('button', { name: confirmLabel }))
+
+  expect(await within(card).findByText('Заявка TKT-0001 создана')).toBeTruthy()
+  expect(getSessionState).toHaveBeenLastCalledWith({ vehicle_id: vehicle.vehicle_id, session_id: latest.session_id })
+  expect(confirmTicketDraft).toHaveBeenCalledTimes(1)
+  expect(within(card).queryByRole('button', { name: confirmLabel })).toBeNull()
 })
 
 test.each([
