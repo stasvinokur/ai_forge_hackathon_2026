@@ -66,9 +66,14 @@ class Evidence(BaseModel, frozen=True):
     doc_id: NonEmptyText
     designation: NonEmptyText
     pdf_pages: Annotated[tuple[PdfPage, ...], Field(min_length=1)]
+    engines: tuple[NonEmptyText, ...] = ()
+    variant_note: str | None = None
     section: str | None = None
+    context: str | None = None
     text: NonEmptyText
     score: float | None = None
+    bm25_score: float | None = None
+    cosine_similarity: float | None = None
 
     @property
     def references(self) -> tuple[Reference, ...]:

@@ -105,7 +105,7 @@ def build_ticket_request(
         spare_parts=tuple(spare_parts),
         references=references,
     )
-    _validate_sources(request, cited_evidence)
+    _validate_sources(request, vehicle.engine_model, cited_evidence)
     return request
 
 
@@ -133,11 +133,11 @@ def validate_ticket_request(
         raise TicketPolicyError(
             "Срочность заявки не совпадает со срочностью для этого кода."
         )
-    _validate_sources(request, cited_evidence)
+    _validate_sources(request, vehicle.engine_model, cited_evidence)
 
 
 def _validate_sources(
-    request: TicketRequest, cited_evidence: Sequence[Evidence]
+    request: TicketRequest, engine: str, cited_evidence: Sequence[Evidence]
 ) -> None:
     cited_refs = set(request.references)
     known_refs = {ref for chunk in cited_evidence for ref in chunk.references}
@@ -145,22 +145,34 @@ def _validate_sources(
         raise TicketPolicyError(
             "В заявке есть ссылка, которой нет среди выбранных фрагментов руководства."
         )
-    if not request.spare_parts:
-        return
-
-    texts = [
-        sanitize_external_text(chunk.text).text
-        for chunk in cited_evidence
-        if cited_refs.intersection(chunk.references)
+    selected = [
+        chunk for chunk in cited_evidence if cited_refs.intersection(chunk.references)
     ]
-    for designation in request.spare_parts:
+    if any(engine not in chunk.engines for chunk in selected):
+        raise TicketPolicyError(
+            "Источник заявки не подтверждён для двигателя этой машины."
+        )
+    if supported_spare_parts(request.spare_parts, selected) != request.spare_parts:
+        raise TicketPolicyError(
+            "Обозначение запчасти не найдено в процитированных фрагментах руководства."
+        )
+
+
+def supported_spare_parts(
+    designations: Sequence[str], cited_evidence: Sequence[Evidence]
+) -> tuple[str, ...]:
+    """Оставляет только обозначения, найденные среди процитированных строк."""
+    if not designations:
+        return ()
+    texts = [sanitize_external_text(chunk.text).text for chunk in cited_evidence]
+    supported = []
+    for designation in designations:
         pattern = re.compile(
             rf"(?<!\w)(?<!\w[-./]){re.escape(designation)}(?!\w|[-./]\w)"
         )
-        if not any(_contains_designation(text, pattern) for text in texts):
-            raise TicketPolicyError(
-                "Обозначение запчасти не найдено в процитированных фрагментах руководства."
-            )
+        if any(_contains_designation(text, pattern) for text in texts):
+            supported.append(designation)
+    return tuple(supported)
 
 
 def _contains_designation(text: str, pattern: re.Pattern[str]) -> bool:

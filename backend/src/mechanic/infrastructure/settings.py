@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr | None = None
     llm_model: str = "deepseek-v4.1-flash:cloud"
     llm_timeout_s: float = 60.0
+    llm_pricing_path: Path = Path("config/pricing.yaml")
     ollama_api_key: SecretStr | None = None
 
     embed_base_url: str = "http://localhost:11434"
@@ -36,13 +37,29 @@ class Settings(BaseSettings):
     searxng_url: str | None = None
     parts_search_enabled: bool = False
 
+    database_path: Path = Path("var/mechanic.sqlite")
     auth_secret: SecretStr | None = None
     mechanic_login: str | None = None
     mechanic_password: SecretStr | None = None
     chief_login: str | None = None
     chief_password: SecretStr | None = None
 
-    @field_validator("vehicles_path", "fault_types_path")
+    @field_validator("auth_secret")
+    @classmethod
+    def validate_auth_secret(cls, secret: SecretStr | None) -> SecretStr | None:
+        if secret is None:
+            return None
+        try:
+            size = len(secret.get_secret_value().encode("utf-8"))
+        except UnicodeEncodeError:
+            raise ValueError("AUTH_SECRET") from None
+        if size < 32:
+            raise ValueError("AUTH_SECRET")
+        return secret
+
+    @field_validator(
+        "vehicles_path", "fault_types_path", "llm_pricing_path", "database_path"
+    )
     @classmethod
     def resolve_data_path(cls, path: Path) -> Path:
         return path if path.is_absolute() else _REPO_ROOT / path
