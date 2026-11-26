@@ -69,7 +69,8 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
       await request('/api/auth/logout', { method: 'POST' })
     },
     async listVehicles(signal) {
-      return (await request('/api/vehicles', { signal })).json()
+      const vehicles: components['schemas']['VehicleListItem'][] = await (await request('/api/vehicles', { signal })).json()
+      return vehicles
     },
     async getVehicle(vehicleId, signal) {
       return (await request(`/api/vehicles/${encodeURIComponent(vehicleId)}`, { signal })).json()
@@ -82,9 +83,9 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
     async getVehicleHistory(vehicleId, signal) {
       return (await request(`/api/vehicles/${encodeURIComponent(vehicleId)}/history`, { signal })).json()
     },
-    async getFleet(engineModel, signal) {
-      const query = engineModel ? `?${new URLSearchParams({ engine_model: engineModel })}` : ''
-      return (await request(`/api/fleet${query}`, { signal })).json()
+    async getFleet(signal) {
+      const fleet: components['schemas']['FleetResponse'] = await (await request('/api/fleet', { signal })).json()
+      return fleet
     },
     async getCosts(signal) {
       const overview: components['schemas']['CostsOverview'] = await (await request('/api/costs', { signal })).json()

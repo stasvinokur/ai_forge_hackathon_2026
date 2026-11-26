@@ -1,16 +1,15 @@
-import type { MechanicApi } from '../../../application/ports'
-import { useVehicleHistory } from '../../../application/vehicles'
+import type { useVehicleHistory } from '../../../application/vehicles'
 import type { TicketReceipt } from '../../../domain/ticket'
+import { Button } from '../../components/Button'
 import { HistoryChecksTable } from '../../components/HistoryChecksTable'
+import { Panel } from '../../components/Panel'
 import { TrendChart } from '../../components/TrendChart'
 import { VehicleTicketHistory } from '../../components/VehicleTicketHistory'
 
-export default function VehicleHistoryTab({ api, vehicleId, receipts }: {
-  api: MechanicApi
-  vehicleId: string
+export default function VehicleHistoryTab({ history, receipts }: {
+  history: ReturnType<typeof useVehicleHistory>
   receipts: TicketReceipt[]
 }) {
-  const history = useVehicleHistory(api, vehicleId)
   const data = history.data
   // Сразу показываем подтверждённую заявку, пока обновляется история машины.
   const tickets = [...(data?.tickets ?? []), ...receipts.filter((receipt) =>
@@ -19,14 +18,14 @@ export default function VehicleHistoryTab({ api, vehicleId, receipts }: {
 
   return (
     <>
-      {history.isPending && <p role="status" className="panel">Загружаем историю машины…</p>}
+      {history.isPending && <Panel role="status">Загружаем историю машины…</Panel>}
       {history.isError && (
-        <div className="panel">
+        <Panel>
           <p role="alert">Не удалось загрузить историю машины.</p>
-          <button type="button" className="secondary-button mt-3" onClick={() => void history.refetch()}>
+          <Button variant="outline" className="mt-3" onClick={() => void history.refetch()}>
             Повторить
-          </button>
-        </div>
+          </Button>
+        </Panel>
       )}
       {data && <TrendChart trend={data.trend} />}
       {(data || tickets.length > 0) && <VehicleTicketHistory tickets={tickets} />}

@@ -4,6 +4,9 @@ import type { TicketDraft } from './ticket'
 const inspectionRequired = 'Подтвердите осмотр'
 const engineMismatch = 'Код не соответствует конструкции двигателя'
 
+// config/triage.yaml: preliminary_confidence
+export const preliminaryConfidenceThreshold = 0.6
+
 export interface SessionState {
   verdict: Verdict | null
   injection_detected: boolean
@@ -13,25 +16,39 @@ export interface SessionState {
   draft: TicketDraft | null
 }
 
-const verdictStyles = {
-  green: { heading: 'Норма — можно эксплуатировать', classes: 'verdict-green', action: '' },
+const verdictMessages = {
+  green: { heading: 'Норма — можно эксплуатировать', action: '' },
   yellow_preliminary: {
     heading: 'Предварительно: модель не уверена',
-    classes: 'verdict-yellow',
     action: 'Проверьте результат осмотром.',
   },
   red: {
     heading: 'Отклонение',
-    classes: 'verdict-red',
     action: 'Риск при эксплуатации. Осмотрите узел перед выездом.',
   },
-  grey: { heading: 'Сбой записи — повторите запись', classes: 'verdict-grey', action: '' },
-} satisfies Record<Verdict['color'], { heading: string; classes: string; action: string }>
+  grey: { heading: 'Сбой записи — повторите запись', action: '' },
+} satisfies Record<Verdict['color'], { heading: string; action: string }>
 
 export function presentVerdict(verdict: Verdict, blockReason?: string | null) {
-  const presentation = verdictStyles[verdict.color]
+  const presentation = verdictMessages[verdict.color]
   const reasons = verdict.reasons
-  if (verdict.color === 'yellow_preliminary') {
+  const failed = verdict.status === 'check_failed' || verdict.signal_quality === 'bad'
+  const belowThreshold = verdict.confidence !== null && verdict.confidence < preliminaryConfidenceThreshold
+  const preliminary = verdict.color === 'yellow_preliminary'
+  const needsInspection = preliminary && blockReason === inspectionRequired
+  let notice: string | null = null
+  if (verdict.signal_quality === 'bad') {
+    notice = 'Запись непригодна: выводов о двигателе нет, повторите запись'
+  } else if (!failed && belowThreshold) {
+    notice = needsInspection
+      ? 'Ниже порога — вердикт предварительный: сначала осмотр, потом заявка'
+      : 'Уверенность ниже порога.'
+  } else if (!failed && preliminary && verdict.signal_quality === 'warning') {
+    notice = needsInspection
+      ? 'Из-за помех вердикт предварительный: сначала осмотр, потом заявка'
+      : 'Помехи снижают надёжность проверки.'
+  }
+  if (preliminary) {
     const mismatch = blockReason?.startsWith(engineMismatch) || reasons.some((reason) =>
       /не соответствует конструкции двигателя|^код требует проверки\.?$|код [^.]*неприменим/iu.test(reason.trim()),
     )
@@ -39,7 +56,10 @@ export function presentVerdict(verdict: Verdict, blockReason?: string | null) {
     if (mismatch || missing) {
       return {
         ...presentation,
+        failed,
+        notice,
         heading: mismatch ? 'Требует проверки: код не подходит к двигателю' : 'Требует проверки: нет данных о коде для двигателя',
+        anomalyTitle: null,
         action: 'Проверьте карточку машины и осмотрите узел по симптомам',
         reasons: reasons.filter((reason) => reason !== 'Код требует проверки.' &&
           reason !== 'Проверьте карточку машины и комплектацию. Осмотрите узел по симптомам.'),
@@ -49,8 +69,13 @@ export function presentVerdict(verdict: Verdict, blockReason?: string | null) {
   const anomaly = verdict.anomaly_title || verdict.anomaly_type
   return {
     ...presentation,
+    failed,
+    notice,
+    action: notice ? '' : presentation.action,
     heading: verdict.color === 'red' && anomaly ? `Отклонение: ${anomaly}` : presentation.heading,
-    reasons: reasons.filter((reason) => reason !== presentation.action),
+    anomalyTitle: preliminary ? verdict.anomaly_title : null,
+    reasons: reasons.filter((reason) => reason !== presentation.action &&
+      !(verdict.signal_quality === 'bad' && reason === 'Запись непригодна для проверки. Повторите запись.')),
   }
 }
 

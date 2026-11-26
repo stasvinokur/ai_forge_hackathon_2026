@@ -15,14 +15,15 @@ export default defineConfig({
         lang: 'ru',
         start_url: '/',
         display: 'standalone',
-        theme_color: '#101820',
-        background_color: '#101820',
+        theme_color: '#0B0F14',
+        background_color: '#0B0F14',
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
         ],
       },
       workbox: {
+        globPatterns: ['**/*.{js,wasm,css,html,woff2}'],
         navigateFallbackDenylist: [/^\/api(?:[/?]|$)/],
       },
     }),

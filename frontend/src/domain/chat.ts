@@ -14,6 +14,8 @@ export interface ChatTurn {
   answer?: AgentAnswer
   partsOffers?: PartsOffers[]
   error?: string
+  tools?: string[]
+  toolState?: 'running' | 'finished' | 'interrupted'
 }
 
 export interface CitationTarget {
@@ -33,17 +35,20 @@ export function presentAnswer(answer: AgentAnswer, engine: string) {
   const { sections } = answer
   const hasNormsConflict = !!answer.norms_conflict?.length
   const answerText = sectionText(sections.answer, hasNormsConflict)
-  const refusal = answer.refusal_reason
+  const limitations = sectionText(sections.limitations, hasNormsConflict)
+  const diagnosticRefusal = answer.kind === 'diagnostic' && answer.refusal_reason && limitations
+  const refusal = answer.refusal_reason && !diagnosticRefusal
     ? answerText || fallbackRefusalMessage(answer.refusal_reason, engine)
     : undefined
   const details = !refusal && answer.kind === 'diagnostic'
     ? diagnosticSections.flatMap(({ key, title, checklist }) => {
+        if (diagnosticRefusal && key !== 'observations') return []
         const section = sections[key]
         const content = typeof section === 'string' ? sectionText(section, hasNormsConflict) : section
         return content && (typeof content === 'string' || content.steps.length) ? [{ title, checklist, content }] : []
       })
     : []
-  const direct = refusal ? undefined : answerText
+  const direct = answer.refusal_reason ? undefined : answerText
   const hasCitedSteps = typeof sections.checks === 'object' || typeof sections.repair === 'object'
   const evidenceText = [sections.answer, sections.checks, sections.repair, sections.observations, sections.hypotheses]
     .filter((section): section is string => typeof section === 'string').join('\n')
@@ -52,7 +57,7 @@ export function presentAnswer(answer: AgentAnswer, engine: string) {
 
   return {
     direct, refusal, details, sources,
-    limitations: refusal ? undefined : sectionText(sections.limitations, hasNormsConflict),
+    limitations: refusal ? undefined : limitations,
   }
 }
 

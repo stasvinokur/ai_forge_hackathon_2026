@@ -241,7 +241,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/VehicleSummary"
+                    "$ref": "#/components/schemas/VehicleListItem"
                   },
                   "type": "array",
                   "title": "Response Vehicles Api Vehicles Get"
@@ -3042,6 +3042,50 @@
           "triage": {
             "$ref": "#/components/schemas/TriageStatus"
           },
+          "last_anomaly_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^F(0[1-9]|1[0-4])$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Anomaly Type"
+          },
+          "last_anomaly_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Anomaly Score"
+          },
+          "recent_scores": {
+            "items": {
+              "$ref": "#/components/schemas/TrendPoint"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Recent Scores"
+          },
+          "ticket_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ticket Ids"
+          },
+          "needs_toir_check": {
+            "type": "boolean",
+            "title": "Needs Toir Check"
+          },
           "reason": {
             "type": "string",
             "title": "Reason"
@@ -3082,6 +3126,11 @@
           "last_checked_at",
           "last_status",
           "triage",
+          "last_anomaly_type",
+          "last_anomaly_score",
+          "recent_scores",
+          "ticket_ids",
+          "needs_toir_check",
           "reason",
           "repeat_codes",
           "has_ticket",
@@ -4052,7 +4101,7 @@
         "enum": [
           "Сбой записи — заявка недоступна",
           "Значимых отклонений нет",
-          "Код не соответствует конструкции двигателя — заявка недоступна до решения главного механика",
+          "Код не соответствует конструкции двигателя по карточке машины — вероятная ошибка модели диагностики. Заявка недоступна до уточнения данных",
           "Подтвердите осмотр"
         ],
         "title": "TicketBlockReason"
@@ -4662,6 +4711,145 @@
           "trend"
         ],
         "title": "VehicleHistoryResponse"
+      },
+      "VehicleListItem": {
+        "properties": {
+          "vehicle_id": {
+            "type": "string",
+            "title": "Vehicle Id"
+          },
+          "garage_no": {
+            "type": "string",
+            "title": "Garage No"
+          },
+          "make": {
+            "type": "string",
+            "title": "Make"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "vehicle_type": {
+            "type": "string",
+            "title": "Vehicle Type"
+          },
+          "engine_model": {
+            "type": "string",
+            "title": "Engine Model"
+          },
+          "fuel": {
+            "type": "string",
+            "title": "Fuel"
+          },
+          "last_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Session Id"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosisStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "triage": {
+            "$ref": "#/components/schemas/TriageStatus"
+          },
+          "last_anomaly_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^F(0[1-9]|1[0-4])$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Anomaly Type"
+          },
+          "last_anomaly_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Anomaly Score"
+          },
+          "recent_scores": {
+            "items": {
+              "$ref": "#/components/schemas/TrendPoint"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Recent Scores"
+          },
+          "ticket_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ticket Ids"
+          },
+          "needs_toir_check": {
+            "type": "boolean",
+            "title": "Needs Toir Check"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vehicle_id",
+          "garage_no",
+          "make",
+          "model",
+          "vehicle_type",
+          "engine_model",
+          "fuel",
+          "last_session_id",
+          "last_checked_at",
+          "last_status",
+          "triage",
+          "last_anomaly_type",
+          "last_anomaly_score",
+          "recent_scores",
+          "ticket_ids",
+          "needs_toir_check"
+        ],
+        "title": "VehicleListItem"
       },
       "VehicleSummary": {
         "properties": {

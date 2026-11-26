@@ -4,6 +4,10 @@ import type { MechanicApi } from '../../../application/ports'
 import { useVehicles } from '../../../application/vehicles'
 import { formatCitation } from '../../../domain/chat'
 import type { AuditRecord } from '../../../domain/fleet'
+import { Button } from '../../components/Button'
+import { Panel } from '../../components/Panel'
+import { StatusPill } from '../../components/StatusPill'
+import { fleetLink, fleetTitle } from './fleetStyles'
 
 const dateTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
 const toolNames: Readonly<Record<string, string>> = {
@@ -18,45 +22,48 @@ const toolNames: Readonly<Record<string, string>> = {
 function AuditTurn({ record }: { record: AuditRecord }) {
   return (
     <li className="panel grid min-w-0 gap-3 wrap-anywhere">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm text-slate-300">
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-muted">
+        <StatusPill tone="info">Ход агента</StatusPill>
+        <time dateTime={record.ts}>{dateTime.format(new Date(record.ts))}</time>
+      </header>
+      <h2 className="text-base leading-snug font-extrabold whitespace-pre-wrap">{record.question ?? 'Вопрос отсутствует'}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-muted">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-medium text-slate-100">{record.login}</span>
+          <span className="font-bold text-text-2">{record.login}</span>
           {record.vehicle_id && (
             <Link
               to={`/fleet/${encodeURIComponent(record.vehicle_id)}`}
-              className="inline-flex min-h-11 items-center text-sky-200 underline-offset-4 hover:underline lg:min-h-0"
+              className={`inline-flex min-h-11 min-w-11 max-w-full items-center font-mono ${fleetLink}`}
             >
               {record.vehicle_id}
             </Link>
           )}
-          {record.session_id && <span>{record.session_id}</span>}
+          {record.session_id && <span className="font-mono">{record.session_id}</span>}
         </div>
-        <time dateTime={record.ts}>{dateTime.format(new Date(record.ts))}</time>
-      </header>
-      <h2 className="font-semibold whitespace-pre-wrap">{record.question ?? 'Вопрос отсутствует'}</h2>
-      <dl className="grid min-w-0 gap-x-3 gap-y-3 border-t border-slate-700 pt-3 text-sm sm:grid-cols-2 2xl:grid-cols-3">
+      </div>
+      <dl className="grid min-w-0 gap-3 rounded-2xl border border-line-soft bg-inset p-3 text-sm sm:grid-cols-2">
         <div className="min-w-0">
-          <dt className="text-slate-300">Инструменты</dt>
+          <dt className="text-xs text-muted">Инструменты</dt>
           <dd>{record.tools.map((tool) => Object.hasOwn(toolNames, tool) ? toolNames[tool] : 'Неизвестный инструмент').join(', ') || '—'}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-slate-300">Источники</dt>
+          <dt className="text-xs text-muted">Источники</dt>
           <dd>{record.citations.map(formatCitation).join(' · ') || '—'}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-slate-300">Заявка</dt>
-          <dd>{record.ticket_id ?? '—'}</dd>
+          <dt className="text-xs text-muted">Заявка</dt>
+          <dd className="font-mono">{record.ticket_id ?? '—'}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-slate-300">Токены</dt>
+          <dt className="text-xs text-muted">Токены</dt>
           <dd>Вход {record.tokens_in?.toLocaleString('ru-RU') ?? '—'} · выход {record.tokens_out?.toLocaleString('ru-RU') ?? '—'}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-slate-300">Стоимость, долл. США</dt>
-          <dd>{record.cost === null ? '—' : record.cost.replace('.', ',')}</dd>
+          <dt className="text-xs text-muted">Стоимость, долл. США</dt>
+          <dd className="font-mono">{record.cost === null ? '—' : record.cost.replace('.', ',')}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-slate-300">Задержка</dt>
+          <dt className="text-xs text-muted">Задержка</dt>
           <dd>{record.latency_ms === null ? '—' : `${record.latency_ms.toLocaleString('ru-RU')} мс`}</dd>
         </div>
       </dl>
@@ -76,13 +83,13 @@ export function AuditLogPage({ api }: { api: MechanicApi }) {
     .sort((left, right) => left.localeCompare(right, 'ru'))
 
   return (
-    <main className="grid min-w-0 gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <h1 className="page-title">Журнал агента</h1>
-        <label className="grid w-full min-w-0 gap-1 text-sm font-medium sm:w-64">
+    <main className="grid min-w-0 gap-5 sm:gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <h1 className={fleetTitle}>Журнал агента</h1>
+        <label className="grid w-full min-w-0 gap-1.5 text-sm font-bold text-muted sm:w-64">
           Машина
           <select
-            className="field"
+            className="field bg-panel text-sm text-text"
             value={vehicle}
             onChange={(event) => setFilters(event.target.value ? { vehicle: event.target.value } : {})}
           >
@@ -90,27 +97,27 @@ export function AuditLogPage({ api }: { api: MechanicApi }) {
             {vehicles.map((id) => <option key={id} value={id}>{id}</option>)}
           </select>
         </label>
-      </div>
-      {audit.isPending && <p role="status" className="panel">Загружаем журнал…</p>}
+      </header>
+      {audit.isPending && <Panel><p role="status">Загружаем журнал…</p></Panel>}
       {audit.isError && !audit.isFetchNextPageError && (
-        <div className="panel">
+        <Panel>
           <p role="alert">Не удалось загрузить журнал агента.</p>
-          <button className="secondary-button mt-3" onClick={() => void audit.refetch()}>Повторить</button>
-        </div>
+          <Button variant="outline" className="mt-3" onClick={() => void audit.refetch()}>Повторить</Button>
+        </Panel>
       )}
-      {audit.isSuccess && turns.length === 0 && <p className="panel text-slate-300">Ходов агента по этому фильтру пока нет.</p>}
+      {audit.isSuccess && turns.length === 0 && <Panel><p className="text-muted">Ходов агента по этому фильтру пока нет.</p></Panel>}
       {turns.length > 0 && (
         <ul aria-label="Ходы агента" className="grid min-w-0 gap-4 lg:grid-cols-2">
           {turns.map((record, index) => <AuditTurn key={`${record.ts}:${record.login}:${index}`} record={record} />)}
         </ul>
       )}
-      {audit.isFetchNextPageError && <p role="alert" className="text-red-200">Не удалось загрузить следующие записи.</p>}
+      {audit.isFetchNextPageError && <p role="alert" className="text-danger-text">Не удалось загрузить следующие записи.</p>}
       {audit.hasNextPage && (
-        <button type="button" className="secondary-button justify-self-center" disabled={audit.isFetching}
+        <Button variant="outline" className="justify-self-center" disabled={audit.isFetching}
           onClick={() => void audit.fetchNextPage({ cancelRefetch: false })}
         >
           {audit.isFetchingNextPage ? 'Загружаем…' : audit.isFetchNextPageError ? 'Повторить загрузку' : 'Показать ещё'}
-        </button>
+        </Button>
       )}
     </main>
   )

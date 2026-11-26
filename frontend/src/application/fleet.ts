@@ -2,12 +2,12 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useAuth } from './auth'
 import type { MechanicApi } from './ports'
 
-export function useFleet(api: MechanicApi, engineModel?: string, enabled = true) {
+export function useFleet(api: MechanicApi, staleTime = 0) {
   const { user } = useAuth()
   return useQuery({
-    queryKey: ['fleet', user?.login, engineModel],
-    queryFn: ({ signal }) => api.getFleet(engineModel, signal),
-    enabled,
+    queryKey: ['fleet', user?.login],
+    queryFn: ({ signal }) => api.getFleet(signal),
+    staleTime,
     retry: false,
     networkMode: 'always',
   })

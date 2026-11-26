@@ -1,23 +1,104 @@
 @import 'tailwindcss';
 
-@theme {
-  --color-workspace: #101820;
+@theme static {
+  --color-bg: #0b0f14;
+  --color-bg-deep: #06090d;
+  --color-panel: #121820;
+  --color-panel-2: #0e141b;
+  --color-inset: #0b0f14;
+  --color-line: #263140;
+  --color-line-soft: #1d2631;
+  --color-text: #eaf0f6;
+  --color-text-2: #c9d2dc;
+  --color-muted: #9aa7b6;
+  --color-accent: #ffb020;
+  --color-accent-hover: #ffc95c;
+  --color-accent-ink: #0b0f14;
+  --color-danger: #ff5a3d;
+  --color-danger-text: #ff8a73;
+  --color-danger-bg: rgb(255 90 61 / 14%);
+  --color-danger-deep: #2b1410;
+  --color-danger-line: #5c2318;
+  --color-warn-bg: #2a1e05;
+  --color-warn-line: #6b4a0b;
+  --color-warn-text: #ffe3a8;
+  --color-ok: #34d399;
+  --color-ok-text: #6ee7b7;
+  --color-ok-bg: #0e2a21;
+  --color-ok-line: #1f6b50;
+  --color-info: #60a5fa;
+  --color-info-text: #bfdbfe;
+  --color-info-bg: #10233d;
+  --color-info-line: #1e3a5f;
+  --color-neutral: #9aa7b6;
+  --color-paper: #f2efe6;
+  --color-paper-2: #fbf9f3;
+  --color-paper-line: #dcd4c1;
+  --color-paper-ink: #16130d;
+  --color-paper-muted: #7a6a48;
+  --color-stamp: #c8361f;
+  --color-workspace: var(--color-bg);
+
+  --font-display: 'Unbounded Variable', system-ui, sans-serif;
+  --font-sans: 'Manrope Variable', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', monospace;
+
+  --animate-pulse: pulse 1.8s ease-out infinite;
+  --animate-glow: glow 4s ease-in-out infinite;
+  --animate-stamp: stamp 0.55s ease-out both;
+  --animate-grow: grow 0.8s ease-out both;
+  --animate-spin: spin 1s linear infinite;
+  --animate-score-draw: score-draw 0.7s ease-out both;
+
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent); }
+    70% { box-shadow: 0 0 0 10px transparent; }
+    100% { box-shadow: 0 0 0 0 transparent; }
+  }
+
+  @keyframes glow {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 0.9; }
+  }
+
+  @keyframes stamp {
+    0% { transform: rotate(-12deg) scale(2.2); opacity: 0; }
+    60% { transform: rotate(-12deg) scale(0.92); opacity: 1; }
+    100% { transform: rotate(-12deg) scale(1); opacity: 1; }
+  }
+
+  @keyframes grow {
+    from { transform: scaleX(0); transform-origin: left; }
+    to { transform: scaleX(1); transform-origin: left; }
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes score-draw {
+    from { stroke-dasharray: 0 1; }
+  }
+}
+
+@utility display-heading {
+  @apply font-display hyphens-auto wrap-break-word;
 }
 
 @layer base {
   body {
-    @apply min-h-dvh bg-workspace text-slate-50;
+    @apply min-h-dvh bg-bg font-sans text-[15px] text-text;
     color-scheme: dark;
   }
 
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-amber-300;
+    @apply outline-2 outline-offset-2 outline-accent;
   }
 }
 
 @layer components {
   .panel {
-    @apply min-w-0 rounded-2xl border border-slate-700 bg-slate-800/50 p-4 sm:p-5;
+    @apply min-w-0 rounded-[20px] border border-line bg-panel p-4 sm:p-5;
   }
 
   .page-title {
@@ -25,19 +106,19 @@
   }
 
   .field {
-    @apply min-h-11 w-full rounded-lg border border-slate-500 bg-workspace px-3 py-2 text-base;
+    @apply min-h-11 w-full rounded-xl border border-muted/60 bg-bg px-3 py-2 text-base;
   }
 
   .primary-button, .secondary-button {
-    @apply min-h-11 min-w-11 cursor-pointer rounded-lg px-4 py-2 font-semibold disabled:cursor-default disabled:opacity-60;
+    @apply min-h-11 min-w-11 cursor-pointer rounded-xl px-4 py-2 font-semibold disabled:cursor-default disabled:opacity-60;
   }
 
   .primary-button {
-    @apply bg-amber-400 text-slate-950 enabled:hover:bg-amber-300;
+    @apply bg-accent text-accent-ink enabled:hover:bg-accent-hover;
   }
 
   .secondary-button {
-    @apply border border-slate-500 enabled:hover:bg-slate-700;
+    @apply border border-line enabled:hover:bg-line-soft;
   }
 
   .verdict-card {
@@ -62,5 +143,13 @@
 
   .verdict-badge {
     @apply rounded-md border border-current/25 bg-black/20 px-2 py-1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

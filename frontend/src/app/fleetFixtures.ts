@@ -1,14 +1,6 @@
 import type { AuditRecord, FleetOverview, FleetVehicle } from '../domain/fleet'
 import type { TicketSummary } from '../domain/ticket'
-import type { VehicleCheck, VehicleDetail, VehicleHistory } from '../domain/vehicle'
-
-export const priorityVehicle: FleetVehicle = {
-  vehicle_id: 'O263CH47', garage_no: 'Г-104', make: 'МАЗ', model: 'МАЗ-5337',
-  vehicle_type: 'грузовой автомобиль', engine_model: 'ЯМЗ-236М2', fuel: 'дизель',
-  last_session_id: 'S-005', last_checked_at: '2026-11-20T10:00:00+03:00', last_status: 'anomaly',
-  triage: 'quarantine', reason: 'F02 0,92 — низкое давление масла, высокий риск.',
-  repeat_codes: ['F02'], has_ticket: false,
-}
+import type { VehicleCheck, VehicleDetail, VehicleHistory, VehicleSummary } from '../domain/vehicle'
 
 const checks: VehicleCheck[] = [0.39, 0.66, null, 0.75, 0.92].map((score, index) => ({
   session_id: `S-00${index + 1}`,
@@ -20,6 +12,22 @@ const checks: VehicleCheck[] = [0.39, 0.66, null, 0.75, 0.92].map((score, index)
   confidence: score === null ? null : 0.91,
   signal_quality: score === null ? 'bad' : 'good',
 }))
+
+const priorityVehicleSummary: VehicleSummary = {
+  vehicle_id: 'O263CH47', garage_no: 'Г-104', make: 'МАЗ', model: 'МАЗ-5337',
+  vehicle_type: 'грузовой автомобиль', engine_model: 'ЯМЗ-236М2', fuel: 'дизель',
+  last_session_id: 'S-005', last_checked_at: '2026-11-20T10:00:00+03:00', last_status: 'anomaly',
+  triage: 'quarantine',
+}
+
+export const priorityVehicle: FleetVehicle = {
+  ...priorityVehicleSummary,
+  last_anomaly_type: 'F02', last_anomaly_score: 0.92,
+  recent_scores: checks.map(({ session_id, checked_at, status, anomaly_score }) => ({ session_id, checked_at, status, anomaly_score })),
+  ticket_ids: [], needs_toir_check: false,
+  reason: 'F02 0,92 — низкое давление масла, высокий риск.',
+  repeat_codes: ['F02'],
+}
 
 const ticket: TicketSummary = {
   ticket_id: 'TKT-0042', draft_id: 'draft-42', state: 'created',
@@ -44,12 +52,14 @@ const attention = Array.from({ length: 14 }, (_, index): FleetVehicle => ({
 }))
 const normal = Array.from({ length: 25 }, (_, index): FleetVehicle => ({
   ...priorityVehicle, vehicle_id: `C${index + 100}CC98`, engine_model: 'ЯМЗ-536', triage: 'normal', last_status: 'normal',
+  last_anomaly_type: null, last_anomaly_score: 0, recent_scores: [{ ...priorityVehicle.recent_scores[4], status: 'normal', anomaly_score: 0 }],
   reason: 'Проверка не выявила отклонений.', repeat_codes: [],
 }))
 
-export function fleetFixture({ role = 'chief', auditHistory = [] }: {
+export function fleetFixture({ role = 'chief', auditHistory = [], needsToirCheck = false }: {
   role?: 'chief' | 'mechanic'
   auditHistory?: Partial<AuditRecord>[]
+  needsToirCheck?: boolean
 } = {}) {
   let ticketCreated = false
 
@@ -58,10 +68,12 @@ export function fleetFixture({ role = 'chief', auditHistory = [] }: {
     response(path: string): Response {
       const url = new URL(path, 'http://fake.test')
       const plate = priorityVehicle.vehicle_id
-      const vehicle: FleetVehicle = ticketCreated
-        ? { ...priorityVehicle, triage: 'in_repair', has_ticket: true, reason: 'Заявка на ремонт уже создана.', delay_cost: null }
-        : { ...priorityVehicle, delay_cost: { failed_node: 'двигатель', failure_median: 764_000, n: 2 } }
       const tickets = ticketCreated ? [ticket] : []
+      const summary: VehicleSummary = { ...priorityVehicleSummary, triage: ticketCreated ? 'in_repair' : 'quarantine' }
+      const listItem = { ...priorityVehicle, ...summary, needs_toir_check: needsToirCheck, ticket_ids: tickets.map(({ ticket_id }) => ticket_id) }
+      const vehicle: FleetVehicle = ticketCreated
+        ? { ...listItem, reason: 'Заявка на ремонт уже создана.', delay_cost: null }
+        : { ...listItem, delay_cost: { failed_node: 'двигатель', failure_median: 764_000, n: 2 } }
       switch (url.pathname) {
         case '/api/auth/me':
           return Response.json({ login: `demo-${role}`, role, consent_granted: true })
@@ -77,16 +89,11 @@ export function fleetFixture({ role = 'chief', auditHistory = [] }: {
         }
         case `/api/vehicles/${plate}/history`:
           return Response.json({
-            vehicle, checks: checks.toReversed(), tickets,
+            vehicle: summary, checks: checks.toReversed(), tickets,
             trend: { points: checks, threshold: 0.5, grey_zone: [0.3, 0.5], observation: 'Показатель вырос с 0,39 до 0,92.' },
           } satisfies VehicleHistory)
         case `/api/vehicles/${plate}`:
-          return Response.json({ ...vehicle, sessions: checks.toReversed() } satisfies VehicleDetail)
-        case `/api/vehicles/${plate}/sessions/${checks.at(-1)?.session_id}/state`:
-          return Response.json({
-            verdict: null, injection_detected: false, inspection_confirmed: false,
-            ticket_allowed: false, ticket_block_reason: null, draft: null,
-          })
+          return Response.json({ ...summary, sessions: checks.toReversed() } satisfies VehicleDetail)
         case '/api/vehicles':
           return Response.json([vehicle, ...quarantined, ...attention, ...normal])
         case `/api/chat/${plate}/messages`:
@@ -106,8 +113,16 @@ export function fleetFixture({ role = 'chief', auditHistory = [] }: {
           ].filter((record) => (!event || record.event === event) && (!selectedVehicle || record.vehicle_id === selectedVehicle))
           return Response.json(records.slice(offset, offset + limit))
         }
-        default:
+        default: {
+          const check = checks.find(({ session_id }) => url.pathname === `/api/vehicles/${plate}/sessions/${session_id}/state`)
+          if (check) {
+            return Response.json({
+              verdict: null, injection_detected: false, inspection_confirmed: false,
+              ticket_allowed: false, ticket_block_reason: null, draft: null,
+            })
+          }
           return Response.json({ detail: 'Маршрут не найден.' }, { status: 404 })
+        }
       }
     },
   }

@@ -138,20 +138,50 @@ export function formatDelayCostChip({ failed_node, failure_median }: FleetDelayC
   return `отказ: ${failed_node} ≈ ${formatCompactRubles(failure_median)}`
 }
 
-export function formatPlannedRepair(
-  { planned_parts_rub, labor_rate }: Pick<TicketDelayCost, 'planned_parts_rub' | 'labor_rate'>,
+export function formatPlannedParts(
+  plannedPartsRub: number,
   { priced_count, parts_count }: Pick<CostTicket, 'priced_count' | 'parts_count'>,
 ): string {
   const coverage = priced_count > 0 && priced_count < parts_count
     ? ` (оценено ${priced_count} из ${parts_count} позиций)`
     : ''
-  const parts = priced_count === 0
+  return priced_count === 0
     ? 'стоимость деталей неизвестна (нет цен ЕИС)'
-    : `детали ≈ ${formatRubles(planned_parts_rub)}${coverage}`
-  const rate = labor_rate.median === null
+    : `детали ≈ ${formatRubles(plannedPartsRub)}${coverage}`
+}
+
+export function formatLaborRate({ median }: LaborRate): string {
+  return median === null
     ? 'ставка по ЕИС недоступна'
-    : `ставка ≈ ${formatRubles(labor_rate.median)}/ч, медиана ЕИС`
-  return `${parts} + работа по нормам (${rate})`
+    : `ставка ≈ ${formatRubles(median)}/ч, медиана ЕИС`
+}
+
+export function formatPlannedRepair(
+  { planned_parts_rub, labor_rate }: Pick<TicketDelayCost, 'planned_parts_rub' | 'labor_rate'>,
+  coverage: Pick<CostTicket, 'priced_count' | 'parts_count'>,
+): string {
+  return `${formatPlannedParts(planned_parts_rub, coverage)} + работа по нормам (${formatLaborRate(labor_rate)})`
+}
+
+export function delayCostShares(planned: number | null, failure: number) {
+  const largest = Math.max(planned ?? 0, failure)
+  return {
+    planned: planned === null ? null : largest > 0 ? planned / largest : 0,
+    failure: largest > 0 ? failure / largest : 0,
+  }
+}
+
+export function largestDelayCostTicket<T extends Pick<CostTicket, 'delay_cost'>>(tickets: readonly T[]): T | undefined {
+  let selected: T | undefined
+  let highest = -Infinity
+  for (const ticket of tickets) {
+    const failure = ticket.delay_cost?.failure
+    if (failure && failure.median > highest) {
+      selected = ticket
+      highest = failure.median
+    }
+  }
+  return selected
 }
 
 export function formatFailureEvidence({ n, min, max }: Pick<FailureCost, 'n' | 'min' | 'max'>): string {

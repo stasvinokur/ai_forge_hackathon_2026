@@ -795,6 +795,16 @@ export interface components {
             last_checked_at: string | null;
             last_status: components["schemas"]["DiagnosisStatus"] | null;
             triage: components["schemas"]["TriageStatus"];
+            /** Last Anomaly Type */
+            last_anomaly_type: string | null;
+            /** Last Anomaly Score */
+            last_anomaly_score: number | null;
+            /** Recent Scores */
+            recent_scores: components["schemas"]["TrendPoint"][];
+            /** Ticket Ids */
+            ticket_ids: string[];
+            /** Needs Toir Check */
+            needs_toir_check: boolean;
             /** Reason */
             reason: string;
             /** Repeat Codes */
@@ -1093,7 +1103,7 @@ export interface components {
          * TicketBlockReason
          * @enum {string}
          */
-        TicketBlockReason: "Сбой записи — заявка недоступна" | "Значимых отклонений нет" | "Код не соответствует конструкции двигателя — заявка недоступна до решения главного механика" | "Подтвердите осмотр";
+        TicketBlockReason: "Сбой записи — заявка недоступна" | "Значимых отклонений нет" | "Код не соответствует конструкции двигателя по карточке машины — вероятная ошибка модели диагностики. Заявка недоступна до уточнения данных" | "Подтвердите осмотр";
         /** TicketConfirmation */
         TicketConfirmation: {
             /** Draft Id */
@@ -1288,6 +1298,39 @@ export interface components {
             /** Tickets */
             tickets: components["schemas"]["TicketSummary"][];
             trend: components["schemas"]["Trend"];
+        };
+        /** VehicleListItem */
+        VehicleListItem: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string;
+            /** Make */
+            make: string;
+            /** Model */
+            model: string | null;
+            /** Vehicle Type */
+            vehicle_type: string;
+            /** Engine Model */
+            engine_model: string;
+            /** Fuel */
+            fuel: string;
+            /** Last Session Id */
+            last_session_id: string | null;
+            /** Last Checked At */
+            last_checked_at: string | null;
+            last_status: components["schemas"]["DiagnosisStatus"] | null;
+            triage: components["schemas"]["TriageStatus"];
+            /** Last Anomaly Type */
+            last_anomaly_type: string | null;
+            /** Last Anomaly Score */
+            last_anomaly_score: number | null;
+            /** Recent Scores */
+            recent_scores: components["schemas"]["TrendPoint"][];
+            /** Ticket Ids */
+            ticket_ids: string[];
+            /** Needs Toir Check */
+            needs_toir_check: boolean;
         };
         /** VehicleSummary */
         VehicleSummary: {
@@ -1541,7 +1584,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["VehicleSummary"][];
+                    "application/json": components["schemas"]["VehicleListItem"][];
                 };
             };
             /** @description Требуется вход */

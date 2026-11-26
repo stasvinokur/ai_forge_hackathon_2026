@@ -64,7 +64,14 @@ export const urgencyLabel: Record<Urgency, string> = {
   high: 'Высокая',
 }
 
+export const urgencyMeaning: Record<Urgency, string> = {
+  high: 'Дефектовка до выпуска в рейс',
+  medium: 'Дефектовка на ближайшем ТО, машина работает под наблюдением',
+  low: 'Узел проверяется на следующей проверке',
+}
+
 export const unknownTicketMessage = 'Результат отправки неизвестен, проверьте в ТОиР'
+export const ticketReconciliationLabel = 'Требует сверки с ТОиР'
 
 export function canSendTicket(state: TicketState): boolean {
   return state === 'draft' || state === 'approved'

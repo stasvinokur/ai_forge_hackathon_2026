@@ -15,7 +15,7 @@ export interface TicketReview {
 
 export type SessionTicket = ReturnType<typeof useVehicleTickets>['session']
 
-export function useTicketHistory(api: MechanicApi, vehicleId: string) {
+function useTicketHistory(api: MechanicApi, vehicleId: string) {
   const { user } = useAuth()
   return useQuery({
     queryKey: ['tickets', user?.login, vehicleId],
@@ -138,7 +138,6 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
       setConfirmed((current) => [...current.filter((ticket) => ticket.ticket_id !== ticket_id), {
         ticket_id, session_id, anomaly_type, urgency,
       }])
-      void queryClient.invalidateQueries({ queryKey: ['fleet', user?.login] })
       void queryClient.invalidateQueries({ queryKey: ['vehicle-history', user?.login, vehicleId] })
     }
 
@@ -152,7 +151,7 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
         saveResult({ ...draft, state: result.state, ticket_id: result.ticket_id, message: result.message })
       } catch (error) {
         if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
-          const message = error.status === 409
+          const message = error.status === 409 || error.status === 422
             ? error.message
             : 'Не удалось подтвердить заявку. Проверьте карточку и попробуйте ещё раз.'
           save({ ...review, pending: undefined, message })
@@ -176,6 +175,9 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
         }
       } finally {
         void queryClient.invalidateQueries({ queryKey: ['tickets', user?.login, vehicleId] })
+        void queryClient.invalidateQueries({ queryKey: ['vehicles', user?.login], exact: true })
+        void queryClient.invalidateQueries({ queryKey: ['fleet', user?.login] })
+        void queryClient.invalidateQueries({ queryKey: ['costs', user?.login] })
       }
     })
   }

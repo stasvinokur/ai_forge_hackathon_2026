@@ -16,6 +16,7 @@ const toolMessages: Readonly<Record<string, string>> = {
   search_parts: 'Ищу запчасти в интернете',
   get_vehicle_history: 'Смотрю историю машины',
   draft_ticket: 'Готовлю черновик заявки',
+  final_answer: 'Сверяю ответ с источниками',
 }
 
 const responseError = 'Не удалось получить ответ. Попробуйте ещё раз.'
@@ -39,7 +40,6 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
   const [stateError, setStateError] = useState<string>()
   const [history, setHistory] = useState<{ messages: ChatMessage[]; error?: string }>()
   const [turns, setTurns] = useState<ChatTurn[]>([])
-  const [tool, setTool] = useState<string>()
   const [inspectionError, setInspectionError] = useState<string>()
   const [busy, setBusy] = useState<Action>()
   const active = useRef<AbortController | null>(null)
@@ -98,7 +98,6 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
       if (!controller.signal.aborted) {
         active.current = null
         setBusy(undefined)
-        setTool(undefined)
       }
     }
   }
@@ -111,9 +110,11 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
     function updateTurn(update: (turn: ChatTurn) => ChatTurn) {
       setTurns((current) => current.map((turn) => turn.id === id ? update(turn) : turn))
     }
+    function finishTool(turn: ChatTurn, outcome: 'finished' | 'interrupted' = 'finished'): ChatTurn {
+      return turn.toolState === 'running' ? { ...turn, toolState: outcome } : turn
+    }
     function showError(message: string) {
-      updateTurn((turn) => ({ ...turn, text: '', error: turn.error ?? message }))
-      setTool(undefined)
+      updateTurn((turn) => ({ ...finishTool(turn, 'interrupted'), text: '', error: turn.error ?? message }))
     }
     void run(action, async (signal) => {
       let stateChanged = false
@@ -122,14 +123,17 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
         for await (const event of api.chat({ ...selection, message, draft_requested: action === 'draft' }, signal)) {
           if (signal.aborted) return
           switch (event.event) {
-            case 'tool_started':
-              setTool(Object.hasOwn(toolMessages, event.data.tool) ? toolMessages[event.data.tool] : 'Готовлю ответ')
+            case 'tool_started': {
+              const label = Object.hasOwn(toolMessages, event.data.tool) ? toolMessages[event.data.tool] : 'Готовлю ответ'
+              updateTurn((turn) => ({
+                ...turn, tools: [...(turn.tools ?? []), label], toolState: 'running',
+              }))
               break
+            }
             case 'delta': {
               const { text } = event.data
               if (typeof text === 'string' && text) {
-                updateTurn((turn) => turn.answer || turn.error ? turn : { ...turn, text: turn.text + text })
-                setTool(undefined)
+                updateTurn((turn) => turn.answer || turn.error ? turn : { ...finishTool(turn), text: turn.text + text })
               }
               break
             }
@@ -147,19 +151,18 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
             case 'parts_offers': {
               const offers = event.data
               updateTurn((turn) => ({
-                ...turn,
+                ...finishTool(turn),
                 partsOffers: [...(turn.partsOffers ?? []).filter(({ designation }) => designation !== offers.designation), offers],
               }))
-              setTool(undefined)
               break
             }
             case 'answer':
-              updateTurn((turn) => ({ ...turn, text: '', answer: event.data }))
-              setTool(undefined)
+              updateTurn((turn) => ({ ...finishTool(turn), text: '', answer: event.data }))
               break
             case 'ticket_draft':
               if (event.data.payload.vehicle_id === vehicleId && event.data.payload.session_id === sessionId) {
                 receiveDraft(event.data)
+                updateTurn(finishTool)
                 stateChanged = true
               }
               break
@@ -167,11 +170,15 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
               showError(chatErrorMessage(event.data.message))
               break
             case 'done':
+              updateTurn(finishTool)
               return
           }
         }
       } finally {
-        if (stateChanged && !signal.aborted) await readState(signal)
+        if (!signal.aborted) {
+          updateTurn((turn) => finishTool(turn, 'interrupted'))
+          if (stateChanged) await readState(signal)
+        }
       }
     }, (error) => showError(error instanceof ApiError
       ? chatErrorMessage(error.message, error.status)
@@ -180,7 +187,7 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
   }
 
   return {
-    state, stateError, history, turns, busy, tool, inspectionError,
+    state, stateError, history, turns, busy, inspectionError,
     refreshState: () => run('state', readState, () => undefined),
     diagnose: () => chat(diagnosisMessage, 'diagnosis'),
     ask: (message: string) => chat(message, 'question'),

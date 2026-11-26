@@ -6,10 +6,17 @@ import type { MechanicApi } from '../../../application/ports'
 import { ApiError } from '../../../application/ports'
 import type { SpeechInput } from '../../../application/speechInput'
 import { useVehicleTickets } from '../../../application/tickets'
-import { useVehicle } from '../../../application/vehicles'
-import { checkStatusLabel, triagePresentation } from '../../../domain/vehicle'
+import { useVehicle, useVehicleHistory } from '../../../application/vehicles'
+import { mechanicVehicleStatus } from '../../../domain/mechanicVehicle'
+import { checkStatusLabel } from '../../../domain/vehicle'
 import type { VehicleDetail } from '../../../domain/vehicle'
+import { Button } from '../../components/Button'
+import { IconBack } from '../../components/icons'
+import { Panel } from '../../components/Panel'
+import { Plate } from '../../components/Plate'
+import { StatusPill } from '../../components/StatusPill'
 import { SessionDiagnosis } from './SessionDiagnosis'
+import { vehicleStatusView } from './vehicleStatus'
 
 const VehicleHistoryTab = lazy(() => import('./VehicleHistoryTab'))
 const checkDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
@@ -26,7 +33,8 @@ function SelectedVehicle({ api, vehicle, speechInput }: { api: MechanicApi; vehi
   // По контракту список уже упорядочен от новых проверок к старым.
   const selected = vehicle.sessions.find(({ session_id }) => session_id === selectedId) ?? vehicle.sessions[0]
   const tickets = useVehicleTickets(api, vehicle.vehicle_id, selected?.session_id)
-  const triage = triagePresentation[vehicle.triage]
+  const history = useVehicleHistory(api, vehicle.vehicle_id, tab === 'history')
+  const { label, tone } = vehicleStatusView[mechanicVehicleStatus(vehicle)]
 
   function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
     let next: VehicleTab
@@ -51,21 +59,39 @@ function SelectedVehicle({ api, vehicle, speechInput }: { api: MechanicApi; vehi
 
   return (
     <>
-      <section className="panel" aria-labelledby="vehicle-title">
-        <header className="min-w-0 wrap-anywhere">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <h1 id="vehicle-title" className="page-title tracking-wide">{vehicle.vehicle_id}</h1>
-            <span className="inline-flex items-center gap-2 text-sm text-slate-200">
-              <span className={`size-2.5 rounded-full ${triage.dot}`} aria-hidden="true" />
-              {triage.label}
-            </span>
+      <Panel as="section" className="grid min-w-0 gap-3" aria-labelledby="vehicle-title">
+        <header className="flex flex-wrap items-start justify-between gap-3 wrap-anywhere">
+          <Plate vehicleId={vehicle.vehicle_id} size="lg" />
+          <StatusPill tone={tone}>{label}</StatusPill>
+          <div className="w-full min-w-0">
+            <h1 id="vehicle-title" className="display-heading text-base leading-snug font-semibold">{vehicle.model ?? vehicle.make}</h1>
+            <p className="mt-1 text-xs text-muted">Гаражный № {vehicle.garage_no} · Двигатель {vehicle.engine_model} · {vehicle.fuel}</p>
           </div>
-          <p className="mt-2 font-medium">{vehicle.make} · {vehicle.model ?? 'Модель не указана'}</p>
-          <p className="text-sm text-slate-300">Гаражный № {vehicle.garage_no}</p>
-          <p className="text-sm text-slate-300">Двигатель {vehicle.engine_model} · {vehicle.fuel}</p>
         </header>
-      </section>
-      <div role="tablist" aria-label="Карточка машины" onKeyDown={navigateTabs} className="grid grid-cols-2 gap-2">
+        {selected && tab === 'diagnosis' && (
+          <div className="grid min-w-0 gap-1.5">
+            <label className="text-xs font-bold text-muted" htmlFor="session-select">Проверка</label>
+            <select
+              id="session-select"
+              className="min-h-11 w-full min-w-0 rounded-xl border border-line bg-inset px-3 font-mono text-sm"
+              value={selected.session_id}
+              onChange={(event) => setParams((current) => {
+                const next = new URLSearchParams(current)
+                next.set('session_id', event.target.value)
+                return next
+              }, { replace: true })}
+            >
+              {vehicle.sessions.map((check) => (
+                <option key={check.session_id} value={check.session_id}>
+                  {check.session_id} · {checkDate.format(new Date(check.checked_at))}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-muted">Статус проверки: {checkStatusLabel[selected.status]}</p>
+          </div>
+        )}
+      </Panel>
+      <div role="tablist" aria-label="Карточка машины" onKeyDown={navigateTabs} className="grid grid-cols-2 gap-1 rounded-2xl border border-line bg-panel p-1">
         {tabs.map(({ id, label }) => (
           <button
             key={id}
@@ -75,7 +101,7 @@ function SelectedVehicle({ api, vehicle, speechInput }: { api: MechanicApi; vehi
             aria-selected={tab === id}
             aria-controls={`vehicle-panel-${id}`}
             tabIndex={tab === id ? 0 : -1}
-            className="secondary-button min-w-0 px-2 text-sm aria-selected:border-sky-300 aria-selected:bg-sky-950 aria-selected:text-sky-100"
+            className="min-h-11 min-w-0 cursor-pointer rounded-xl px-2 text-sm font-bold text-text-2 hover:bg-line-soft aria-selected:bg-text aria-selected:text-bg"
             onClick={() => setTab(id)}
           >
             {label}
@@ -84,50 +110,30 @@ function SelectedVehicle({ api, vehicle, speechInput }: { api: MechanicApi; vehi
       </div>
       <div
         id="vehicle-panel-diagnosis" role="tabpanel" aria-labelledby="vehicle-tab-diagnosis"
-        hidden={tab !== 'diagnosis'} tabIndex={selected ? undefined : 0} className="grid min-w-0 gap-4"
+        hidden={tab !== 'diagnosis'} tabIndex={selected ? undefined : 0} className="min-w-0 space-y-4"
       >
         {selected ? (
-          <>
-            <div className="panel grid gap-2">
-              <label className="font-medium" htmlFor="session-select">Проверка</label>
-              <select
-                id="session-select"
-                className="field min-w-0"
-                value={selected.session_id}
-                onChange={(event) => setParams((current) => {
-                  const next = new URLSearchParams(current)
-                  next.set('session_id', event.target.value)
-                  return next
-                }, { replace: true })}
-              >
-                {vehicle.sessions.map((check) => (
-                  <option key={check.session_id} value={check.session_id}>
-                    {check.session_id} · {checkDate.format(new Date(check.checked_at))}
-                  </option>
-                ))}
-              </select>
-              <p className="text-sm text-slate-300">Статус проверки: {checkStatusLabel[selected.status]}</p>
-            </div>
-            <SessionDiagnosis
-              key={selected.session_id}
-              api={api}
-              vehicleId={vehicle.vehicle_id}
-              check={selected}
-              engine={vehicle.engine_model}
-              ticket={tickets.session}
-              speechInput={speechInput}
-              visible={tab === 'diagnosis'}
-            />
-          </>
-        ) : <p className="panel text-slate-300">У машины пока нет проверок.</p>}
+          <SessionDiagnosis
+            key={selected.session_id}
+            api={api}
+            vehicleId={vehicle.vehicle_id}
+            check={selected}
+            sessions={vehicle.sessions}
+            trend={history.data?.trend}
+            engine={vehicle.engine_model}
+            ticket={tickets.session}
+            speechInput={speechInput}
+            visible={tab === 'diagnosis'}
+          />
+        ) : <Panel><p className="text-muted">У машины пока нет проверок.</p></Panel>}
       </div>
       <div
         id="vehicle-panel-history" role="tabpanel" aria-labelledby="vehicle-tab-history"
-        hidden={tab !== 'history'} tabIndex={0} className="grid min-w-0 gap-4"
+        hidden={tab !== 'history'} tabIndex={0} className="min-w-0 space-y-4"
       >
         {tab === 'history' && (
-          <Suspense fallback={<p role="status" className="panel">Загружаем историю машины…</p>}>
-            <VehicleHistoryTab api={api} vehicleId={vehicle.vehicle_id} receipts={tickets.tickets} />
+          <Suspense fallback={<Panel role="status">Загружаем историю машины…</Panel>}>
+            <VehicleHistoryTab history={history} receipts={tickets.tickets} />
           </Suspense>
         )}
       </div>
@@ -143,23 +149,24 @@ export function VehiclePage({ api, speechInput }: { api: MechanicApi; speechInpu
   const notFound = vehicle.error instanceof ApiError && vehicle.error.status === 404
 
   return (
-    <main className="grid min-w-0 gap-4">
+    <main className="relative isolate grid min-w-0 gap-4 [--verdict-glow:var(--color-neutral)] has-[[data-verdict=red]]:[--verdict-glow:var(--color-danger)] has-[[data-verdict=green]]:[--verdict-glow:var(--color-ok)] has-[[data-verdict=yellow_preliminary]]:[--verdict-glow:var(--color-accent)]">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-96 animate-glow bg-[radial-gradient(ellipse_at_top_left,color-mix(in_srgb,var(--verdict-glow)_26%,transparent),transparent_70%)]" />
       <Link
         to={chief ? `/fleet/${encodeURIComponent(vehicleId)}` : '/mechanic'}
-        className="flex min-h-11 w-fit items-center gap-2 rounded-lg px-2 text-slate-200 hover:bg-slate-800"
+        className="flex min-h-11 w-fit items-center gap-2 rounded-xl pr-3 text-sm font-bold text-text-2 hover:bg-line-soft"
       >
-        <span aria-hidden="true">←</span> {chief ? 'Карточка в парке' : 'Все машины'}
+        <IconBack /> {chief ? 'Карточка в парке' : 'Все машины'}
       </Link>
       {vehicle.isPending && <p role="status">Загружаем карточку машины…</p>}
       {vehicle.isError && (
-        <div className="panel">
+        <Panel>
           <p role="alert">{notFound ? 'Машина не найдена.' : 'Не удалось загрузить карточку машины.'}</p>
           {!notFound && (
-            <button className="secondary-button mt-3" onClick={() => void vehicle.refetch()}>
+            <Button variant="outline" className="mt-3" onClick={() => void vehicle.refetch()}>
               Повторить
-            </button>
+            </Button>
           )}
-        </div>
+        </Panel>
       )}
       {vehicle.data && <SelectedVehicle key={vehicle.data.vehicle_id} api={api} vehicle={vehicle.data} speechInput={speechInput} />}
     </main>

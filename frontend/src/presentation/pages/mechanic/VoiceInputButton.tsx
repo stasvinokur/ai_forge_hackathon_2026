@@ -5,24 +5,25 @@ export function VoiceInputButton({ status, disabled, start, stop, cancel }: {
   stop: () => void
   cancel: () => void
 }) {
-  const classes = 'secondary-button shrink-0 px-3 text-sm'
+  const classes = 'shrink-0'
 
   if (status === 'recording') {
-    return <button type="button" className={classes} onClick={stop}>Остановить</button>
+    return <Button variant="outline" className={classes} onClick={stop}>Остановить</Button>
   }
   if (status === 'pending') {
-    return <button type="button" className={classes} onClick={cancel}>Отмена</button>
+    return <Button variant="outline" className={classes} onClick={cancel}>Отмена</Button>
   }
   return (
-    <button
-      type="button"
-      className={classes}
+    <Button
+      className="size-14 shrink-0 rounded-[18px] p-0"
       aria-label="Голосовой ввод"
       title="Голосовой ввод"
       disabled={disabled}
       onClick={start}
     >
-      <span aria-hidden="true" className="text-lg leading-none">🎙</span>
-    </button>
+      <IconMic size={24} />
+    </Button>
   )
 }
+import { Button } from '../../components/Button'
+import { IconMic } from '../../components/icons'

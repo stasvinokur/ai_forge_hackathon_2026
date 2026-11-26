@@ -22,11 +22,12 @@ export function useVehicle(api: MechanicApi, vehicleId: string) {
   })
 }
 
-export function useVehicleHistory(api: MechanicApi, vehicleId: string) {
+export function useVehicleHistory(api: MechanicApi, vehicleId: string, enabled = true) {
   const { user } = useAuth()
   return useQuery({
     queryKey: ['vehicle-history', user?.login, vehicleId],
     queryFn: ({ signal }) => api.getVehicleHistory(vehicleId, signal),
+    enabled,
     retry: false,
     networkMode: 'always',
   })

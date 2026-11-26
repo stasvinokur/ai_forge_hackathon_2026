@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '../../application/auth'
 import type { Role } from '../../domain/auth'
+import { Button } from './Button'
 
 const roleLabel: Record<Role, string> = { mechanic: 'Механик', chief: 'Главный механик' }
 
@@ -15,17 +16,17 @@ export function UserMenu() {
   }
 
   return (
-    <div className="min-w-0 rounded-xl border border-slate-700 px-3 py-2">
+    <div className="w-full min-w-0 sm:w-auto sm:max-w-full">
       <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0 break-words">
-          <p className="font-medium">{user.login}</p>
-          <p className="text-sm text-slate-300">{roleLabel[user.role]}</p>
+        <div className="min-w-0 wrap-anywhere sm:text-right">
+          <p className="text-sm font-bold">{user.login}</p>
+          <p className="text-xs text-muted">{roleLabel[user.role]}</p>
         </div>
-        <button className="secondary-button shrink-0" onClick={signOut} disabled={pendingAction !== null}>
+        <Button variant="outline" className="shrink-0" onClick={signOut} disabled={pendingAction !== null}>
           {pendingAction === 'logout' ? 'Выходим…' : 'Выйти'}
-        </button>
+        </Button>
       </div>
-      {error && <p className="mt-2 text-red-300" role="alert">Не удалось выйти. Попробуйте ещё раз.</p>}
+      {error && <p className="mt-2 text-sm text-danger-text" role="alert">Не удалось выйти. Попробуйте ещё раз.</p>}
     </div>
   )
 }

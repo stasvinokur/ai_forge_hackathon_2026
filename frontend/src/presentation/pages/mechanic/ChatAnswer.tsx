@@ -1,15 +1,19 @@
 import { useId, useState } from 'react'
+import type { ReactNode } from 'react'
 import type { AgentAnswer } from '../../../domain/agent'
 import { answerStatusView } from '../../../domain/answerStatus'
 import { citationTarget, presentAnswer, textBlocks } from '../../../domain/chat'
 import type { CitationTarget } from '../../../domain/chat'
+import { splitChatQuantities } from '../../../domain/chatQuantities'
+import { IconShield } from '../../components/icons'
+import { SectionLabel } from '../../components/SectionLabel'
 import { CitationChip, SourceChips } from './CitationChip'
 
 const badgeTones = {
-  green: 'verdict-green',
-  yellow: 'verdict-yellow',
-  orange: 'border-orange-700 bg-orange-950/55 text-orange-200',
-  grey: 'verdict-grey',
+  green: 'border-ok-line bg-ok-bg text-ok-text',
+  yellow: 'border-warn-line bg-warn-bg text-warn-text',
+  orange: 'border-danger-line bg-danger-deep text-danger-text',
+  grey: 'border-line bg-line-soft text-text-2',
 }
 
 function AnswerStatusBadge({ status, hasCitations, hasNearest }: {
@@ -21,21 +25,41 @@ function AnswerStatusBadge({ status, hasCitations, hasNearest }: {
   const [expanded, setExpanded] = useState(false)
   const view = answerStatusView(status, { hasCitations, hasNearest })
   if (!view) return null
+  const tone = status === 'answered' && !hasCitations ? 'border-info-line bg-info-bg text-info-text' : badgeTones[view.tone]
 
   return (
     <div className="grid min-w-0 justify-items-start gap-2">
       <button
         type="button"
-        className={`inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-base leading-tight font-semibold wrap-anywhere ${badgeTones[view.tone]}`}
+        className={`inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-full border px-3 py-2 text-left text-sm leading-tight font-extrabold wrap-anywhere ${tone}`}
         aria-expanded={expanded}
         aria-controls={hintId}
         onClick={() => setExpanded((value) => !value)}
       >
-        {view.label}
+        <IconShield size={18} className="shrink-0" />
+        <span>{view.label}</span>
         <span className="shrink-0" aria-hidden="true">{expanded ? '−' : '+'}</span>
       </button>
-      <p id={hintId} hidden={!expanded} className="text-sm text-slate-200">{view.hint}</p>
+      <p id={hintId} hidden={!expanded} className="text-sm text-text-2">{view.hint}</p>
     </div>
+  )
+}
+
+function QuantityText({ text }: { text: string }) {
+  return splitChatQuantities(text).map((part, index) => part.quantity
+    ? <span key={index} className="rounded-md bg-warn-bg px-1.5 py-0.5 font-mono font-bold text-warn-text">{part.text}</span>
+    : part.text)
+}
+
+function AnswerStep({ number, text, children }: { number: number; text: string; children?: ReactNode }) {
+  return (
+    <li value={number} className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-2xl bg-inset p-3">
+      <span aria-hidden="true" className="grid min-h-7 min-w-7 place-items-center rounded-lg bg-line-soft px-1 font-display text-xs font-bold text-accent">{number}</span>
+      <div className="grid min-w-0 gap-2">
+        <p className="whitespace-pre-line"><QuantityText text={text} /></p>
+        {children}
+      </div>
+    </li>
   )
 }
 
@@ -43,19 +67,19 @@ export function ChatText({ text, checklist }: { text: string; checklist?: boolea
   return (
     <div className="grid min-w-0 gap-2 wrap-anywhere">
       {textBlocks(text, checklist).map((block, index) => {
-        if (block.kind === 'text') return <p key={index} className="whitespace-pre-line">{block.text}</p>
+        if (block.kind === 'text') return <p key={index} className="whitespace-pre-line"><QuantityText text={block.text} /></p>
         if (block.kind === 'unordered') return (
           <ul key={index} className="list-disc space-y-1 pl-5">
-            {block.items.map(({ text }, index) => <li key={index}>{text}</li>)}
+            {block.items.map(({ text }, index) => <li key={index}><QuantityText text={text} /></li>)}
           </ul>
         )
+        let stepNumber = 0
         return (
-          <ol key={index} className="list-decimal space-y-2 pl-6 marker:font-semibold marker:text-slate-300">
-            {block.items.map(({ number, text }, index) => (
-              <li key={index} value={number} className="pl-0.5">
-                <p>{text}</p>
-              </li>
-            ))}
+          <ol key={index} role="list" className="grid gap-2">
+            {block.items.map(({ number, text }, index) => {
+              stepNumber = number ?? stepNumber + 1
+              return <AnswerStep key={index} number={stepNumber} text={text} />
+            })}
           </ol>
         )
       })}
@@ -76,18 +100,17 @@ export function ChatAnswer({ answer, engine, open }: {
   return (
     <>
       <AnswerStatusBadge status={answer.status} hasCitations={hasCitations} hasNearest={hasNearest} />
-      {refusal && <p role="status" className="rounded-lg border border-amber-700 bg-amber-950/55 px-3 py-2 text-amber-100">{refusal}</p>}
+      {refusal && <p role="status" className="rounded-xl border border-warn-line bg-warn-bg px-3 py-2 text-warn-text">{refusal}</p>}
       {direct && <ChatText text={direct} />}
       {details.map(({ title, content, checklist }) => (
         <section key={title} className="grid min-w-0 gap-1.5">
-          <h3 className="font-semibold">{title}</h3>
+          <SectionLabel as="h3">{title}</SectionLabel>
           {typeof content === 'string' ? <ChatText text={content} checklist={checklist} /> : (
-            <ol className="list-decimal space-y-2 pl-6 marker:font-semibold marker:text-slate-300">
+            <ol role="list" className="grid gap-2">
               {content.steps.map(({ text, citations }, index) => (
-                <li key={index} className="pl-0.5">
-                  <p className="whitespace-pre-line">{text}</p>
+                <AnswerStep key={index} number={index + 1} text={text}>
                   {citations.length > 0 && (
-                    <div className="mt-1 flex flex-wrap gap-2">
+                    <div className="flex min-w-0 flex-wrap gap-2">
                       {citations.map((citation) => (
                         <CitationChip
                           key={citation.chunk_id}
@@ -97,30 +120,30 @@ export function ChatAnswer({ answer, engine, open }: {
                       ))}
                     </div>
                   )}
-                </li>
+                </AnswerStep>
               ))}
             </ol>
           )}
         </section>
       ))}
       {!!answer.norms_conflict?.length && (
-        <table className="w-full table-fixed border-collapse text-left text-sm wrap-anywhere">
-          <caption className="mb-2 text-left font-semibold">Расхождение нормативов</caption>
-          <thead className="border-b border-slate-600 text-slate-300">
+        <table className="w-full table-fixed rounded-xl bg-inset text-left text-xs wrap-anywhere sm:text-sm">
+          <caption className="mb-2 text-left font-extrabold text-danger-text">Расхождение нормативов</caption>
+          <thead className="bg-line-soft text-text-2">
             <tr>
-              <th scope="col" className="py-2 pr-1">Значение</th>
-              <th scope="col" className="py-2 pr-1">Документ</th>
-              <th scope="col" className="py-2 pr-1">Страница</th>
-              <th scope="col" className="py-2">Условие</th>
+              <th scope="col" className="px-1.5 py-2">Значение</th>
+              <th scope="col" className="px-1.5 py-2">Документ</th>
+              <th scope="col" className="w-[20%] px-1.5 py-2">Страница</th>
+              <th scope="col" className="px-1.5 py-2">Условие</th>
             </tr>
           </thead>
           <tbody>
             {answer.norms_conflict.map(({ value, unit, designation, pdf_page, condition }, index) => (
-              <tr key={index} className="border-b border-slate-700 align-top">
-                <td className="py-2 pr-1">{value} {unit}</td>
-                <td className="py-2 pr-1">{designation}</td>
-                <td className="py-2 pr-1">{pdf_page}</td>
-                <td className="py-2">{condition}</td>
+              <tr key={index} className="border-b border-line align-top last:border-0">
+                <td className="px-1.5 py-2 font-mono font-bold text-warn-text">{value} {unit}</td>
+                <td className="px-1.5 py-2">{designation}</td>
+                <td className="px-1.5 py-2 font-mono text-accent-hover">{pdf_page}</td>
+                <td className="px-1.5 py-2 text-text-2">{condition}</td>
               </tr>
             ))}
           </tbody>
@@ -128,32 +151,32 @@ export function ChatAnswer({ answer, engine, open }: {
       )}
       {sources.length > 0 && (
         <section className="grid min-w-0 gap-1.5">
-          {answer.kind === 'diagnostic' && <h3 className="font-semibold">Источники</h3>}
+          {answer.kind === 'diagnostic' && <SectionLabel as="h3">Источники</SectionLabel>}
           <SourceChips targets={sources} open={open} />
         </section>
       )}
       {limitations && (
-        <section className="grid min-w-0 gap-1.5">
-          <h3 className="font-semibold">Ограничения</h3>
+        <section className="grid min-w-0 gap-1.5 rounded-2xl border border-dashed border-muted/55 p-3 text-sm text-text-2">
+          <h3 className="font-bold text-text">Ограничения</h3>
           <ChatText text={limitations} />
         </section>
       )}
       {hasNearest && (
-        <section className="grid min-w-0 gap-2 rounded-lg border border-slate-600 bg-slate-900/40 p-3 wrap-anywhere">
-          <h3 className="font-semibold">Ближайшее, что есть в руководстве</h3>
-          <p className="text-sm text-slate-300">Это не ответ на вопрос, а близкие разделы</p>
+        <section className="grid min-w-0 gap-2 rounded-2xl border border-warn-line bg-inset p-3 wrap-anywhere">
+          <h3 className="font-extrabold text-warn-text">Ближайшее, что есть в руководстве</h3>
+          <p className="text-sm text-muted">Это не ответ на вопрос, а близкие разделы</p>
           <ul className="grid min-w-0 gap-3">
             {nearest.map((fragment, index) => (
-              <li key={index} className="grid min-w-0 justify-items-start gap-1">
+              <li key={index} className="grid min-w-0 justify-items-start gap-1.5 border-t border-line-soft pt-2">
                 <CitationChip target={citationTarget(fragment)} open={open} />
-                <p className="line-clamp-2 text-sm text-slate-200">{fragment.excerpt}</p>
+                <p className="line-clamp-2 text-sm text-text-2">{fragment.excerpt}</p>
               </li>
             ))}
           </ul>
         </section>
       )}
       {answer.parts_search_notice && (
-        <p role="status" className="text-sm text-slate-300">{answer.parts_search_notice}</p>
+        <p role="status" className="text-sm text-muted">{answer.parts_search_notice}</p>
       )}
     </>
   )

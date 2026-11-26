@@ -25,6 +25,14 @@ export interface TrendPoint {
   anomaly_score: number | null
 }
 
+export interface VehicleListItem extends VehicleSummary {
+  last_anomaly_type: string | null
+  last_anomaly_score: number | null
+  recent_scores: TrendPoint[]
+  ticket_ids: string[]
+  needs_toir_check: boolean
+}
+
 export interface VehicleCheck extends TrendPoint {
   anomaly_type: string | null
   anomaly_title: string | null
@@ -68,11 +76,25 @@ const plateLetters: Record<string, string> = {
   О: 'O', Р: 'P', С: 'C', Т: 'T', У: 'Y', Х: 'X',
 }
 
+const cyrillicPlateLetters = Object.fromEntries(
+  Object.entries(plateLetters).map(([cyrillic, latin]) => [latin, cyrillic]),
+)
+
 function normalizeNumber(value: string): string {
   return value.toUpperCase().replace(/[\s-]+/g, '').replace(/[АВЕКМНОРСТУХ]/g, (letter) => plateLetters[letter])
 }
 
-export function filterVehicles(vehicles: VehicleSummary[], query: string): VehicleSummary[] {
+export function plateParts(vehicleId: string) {
+  const match = /^([ABEKMHOPCTYX])(\d{3})([ABEKMHOPCTYX]{2})(\d{2,3})$/.exec(normalizeNumber(vehicleId))
+  if (!match) return { letters1: '', digits: '', letters2: '', region: '', label: vehicleId }
+
+  const [, first, digits, last, region] = match
+  const letters1 = cyrillicPlateLetters[first]
+  const letters2 = Array.from(last, (letter) => cyrillicPlateLetters[letter]).join('')
+  return { letters1, digits, letters2, region, label: `${letters1} ${digits} ${letters2} ${region}` }
+}
+
+export function filterVehicles<T extends VehicleSummary>(vehicles: T[], query: string): T[] {
   const search = normalizeNumber(query)
   return vehicles.filter(({ vehicle_id, garage_no }) =>
     normalizeNumber(vehicle_id).includes(search) || normalizeNumber(garage_no).includes(search),
