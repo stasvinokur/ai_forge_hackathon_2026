@@ -8,7 +8,7 @@
   engine: ЯМЗ-236М2
   value: {min: 421, max: 461}
   unit: Н·м
-  conditions: 'При дефектации, для измерения отверстий под вкладыши коренных подшипников.'
+  conditions: 'При измерении размера отверстий под вкладыши коренных подшипников'
   ref: {doc_id: yamz236_rk, page: 56}
   compare_across_conditions: true
   quote: >-
@@ -19,7 +19,7 @@
   engine: ЯМЗ-236М2
   value: {min: 88, max: 118}
   unit: Н·м
-  conditions: 'При дефектации, для измерения отверстий под вкладыши коренных подшипников.'
+  conditions: 'При измерении размера отверстий под вкладыши коренных подшипников'
   ref: {doc_id: yamz236_rk, page: 56}
   compare_across_conditions: true
   quote: 'стяжные болты должны быть затяну- ты моментом силы от 88 до 118 Н·м'
@@ -28,7 +28,7 @@
   engine: ЯМЗ-236М2
   value: {min: 421, max: 461}
   unit: Н·м
-  conditions: 'При сборке. Болты крепления крышек затягивают не менее чем в три приёма.'
+  conditions: 'затянуть болты крепления крышек коренных подшипников не менее, чем в три приема'
   ref: {doc_id: yamz236_rk, page: 248}
   compare_across_conditions: true
   quote: >-
@@ -39,7 +39,7 @@
   engine: ЯМЗ-236М2
   value: {min: 90, max: 120}
   unit: Н·м
-  conditions: 'При сборке, после затяжки болтов крепления крышек.'
+  conditions: 'Крышки коренных подшипников коленчатого вала должны быть закреплены в следующем порядке'
   ref: {doc_id: yamz236_rk, page: 248}
   compare_across_conditions: true
   quote: 'затянуть стяжные болты моментом силы от 90 до 120 Нм'
@@ -48,7 +48,7 @@
   engine: ЯМЗ-236М2
   value: {min: 430, max: 470}
   unit: Н·м
-  conditions: 'Вертикальные болты, по таблице моментов затяжки.'
+  conditions: 'вертикальные'
   ref: {doc_id: yamz236_rk, page: 286}
   compare_across_conditions: true
   quote: 'вертикальные 430-470'
@@ -57,7 +57,7 @@
   engine: ЯМЗ-236М2
   value: {min: 100, max: 120}
   unit: Н·м
-  conditions: 'Горизонтальные болты, по таблице моментов затяжки.'
+  conditions: 'горизонтальные'
   ref: {doc_id: yamz236_rk, page: 286}
   compare_across_conditions: true
   quote: 'горизонтальные 100-120'
@@ -66,7 +66,7 @@
   engine: ЯМЗ-236М2
   value: {min: 430, max: 470}
   unit: Н·м
-  conditions: 'Вертикальные болты, по таблице моментов затяжки.'
+  conditions: 'вертикальные'
   ref: {doc_id: yamz236_re, page: 68}
   compare_across_conditions: true
   quote: 'вертикальные 430-470'
@@ -75,7 +75,7 @@
   engine: ЯМЗ-236М2
   value: {min: 100, max: 120}
   unit: Н·м
-  conditions: 'Горизонтальные болты, по таблице моментов затяжки.'
+  conditions: 'горизонтальные'
   ref: {doc_id: yamz236_re, page: 68}
   compare_across_conditions: true
   quote: 'горизонтальные 100- 120'
