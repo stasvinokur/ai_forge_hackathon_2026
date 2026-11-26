@@ -1,0 +1,7 @@
+# Keep the compiler API required by openapi-typescript local to the generator.
+packageExtensions:
+  openapi-typescript@7:
+    dependencies:
+      typescript: ^5
+overrides:
+  "openapi-typescript@7>typescript:peer": "-"
