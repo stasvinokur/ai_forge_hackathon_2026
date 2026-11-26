@@ -29,6 +29,13 @@ interface DraftUpdate extends DraftRevision {
   urgency_override: Urgency | null
 }
 
+interface AuditFilters {
+  vehicle_id?: string
+  event?: string
+  offset: number
+  limit: number
+}
+
 export interface MechanicApi {
   login(credentials: LoginCredentials): Promise<SessionUser>
   getSession(signal?: AbortSignal): Promise<SessionUser | null>
@@ -39,7 +46,7 @@ export interface MechanicApi {
   getSessionState(selection: InspectionRequest, signal?: AbortSignal): Promise<SessionState>
   getVehicleHistory(vehicleId: string, signal?: AbortSignal): Promise<VehicleHistory>
   getFleet(engineModel?: string, signal?: AbortSignal): Promise<FleetOverview>
-  listAudit(signal?: AbortSignal): Promise<AuditRecord[]>
+  listAudit(filters: AuditFilters, signal?: AbortSignal): Promise<AuditRecord[]>
   chat(request: ChatRequest, signal?: AbortSignal): AsyncIterable<AgentEvent>
   getChatMessages(selection: InspectionRequest, signal?: AbortSignal): Promise<ChatMessage[]>
   getPdfPage(target: CitationTarget, signal?: AbortSignal): Promise<Blob>

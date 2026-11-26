@@ -49,7 +49,7 @@ export default function FleetVehiclePage({ api }: { api: MechanicApi }) {
               </Link>
             </div>
           </header>
-          <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+          <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
             <HistoryChecksTable checks={history.data.checks} />
             <TrendChart trend={history.data.trend} />
           </div>

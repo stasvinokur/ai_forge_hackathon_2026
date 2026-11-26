@@ -1,0 +1,42 @@
+{
+	admin off
+	servers {
+		trusted_proxies static 172.30.29.3
+	}
+}
+
+(static) {
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+:8080 {
+	@api path /api /api/*
+	handle @api {
+		# Caddy сразу передаёт ответы text/event-stream.
+		reverse_proxy backend:8000 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+	import static
+}
+
+:8081 {
+	bind {$TUNNEL_BIND_ADDRESS:127.0.0.1}
+	@no_cloudflare not header CF-Connecting-IP *
+	handle @no_cloudflare {
+		respond "Требуется подключение через Cloudflare." 403
+	}
+
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy backend:8000 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up X-Forwarded-Proto https
+		}
+	}
+	import static
+}

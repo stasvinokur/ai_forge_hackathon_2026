@@ -331,6 +331,10 @@ export interface components {
             refusal_reason: string | null;
             /** Norms Conflict */
             norms_conflict?: components["schemas"]["NormConflictRow"][] | null;
+            /** Parts Offers */
+            parts_offers?: components["schemas"]["PartsOffers"][] | null;
+            /** Parts Search Notice */
+            parts_search_notice?: string | null;
         };
         /** AuditRecord */
         AuditRecord: {
@@ -543,6 +547,24 @@ export interface components {
             pdf_page: number;
             /** Condition */
             condition: string;
+        };
+        /** PartsOffer */
+        PartsOffer: {
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Domain */
+            domain: string;
+            /** Snippet */
+            snippet: string;
+        };
+        /** PartsOffers */
+        PartsOffers: {
+            /** Designation */
+            designation: string;
+            /** Offers */
+            offers: components["schemas"]["PartsOffer"][];
         };
         /** Reference */
         Reference: {

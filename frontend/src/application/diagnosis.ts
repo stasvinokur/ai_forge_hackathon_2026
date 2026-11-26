@@ -13,8 +13,18 @@ const toolMessages: Readonly<Record<string, string>> = {
   get_diagnosis: 'Получаю результат проверки',
   search_manual: 'Ищу в руководстве',
   read_page: 'Читаю страницу руководства',
+  search_parts: 'Ищу запчасти в интернете',
   get_vehicle_history: 'Смотрю историю машины',
   draft_ticket: 'Готовлю черновик заявки',
+}
+
+const responseError = 'Не удалось получить ответ. Попробуйте ещё раз.'
+
+function chatErrorMessage(message: string) {
+  if (/ollama|\bllm\b|(?:языковая )?модель (?:недоступна|отключена)/iu.test(message)) {
+    return 'Агент временно недоступен. Попробуйте позже.'
+  }
+  return /[a-z]/iu.test(message) || !message.trim() ? responseError : message
 }
 
 type ChatAction = 'diagnosis' | 'question' | 'draft'
@@ -130,6 +140,15 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
               setState((current) => current && { ...current, injection_detected: true })
               stateChanged = true
               break
+            case 'parts_offers': {
+              const offers = event.data
+              updateTurn((turn) => ({
+                ...turn,
+                partsOffers: [...(turn.partsOffers ?? []).filter(({ designation }) => designation !== offers.designation), offers],
+              }))
+              setTool(undefined)
+              break
+            }
             case 'answer':
               updateTurn((turn) => ({ ...turn, text: '', answer: event.data }))
               setTool(undefined)
@@ -141,7 +160,7 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
               }
               break
             case 'error':
-              showError(event.data.message)
+              showError(chatErrorMessage(event.data.message))
               break
             case 'done':
               return
@@ -150,7 +169,9 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
       } finally {
         if (stateChanged && !signal.aborted) await readState(signal)
       }
-    }, (error) => showError(error instanceof ApiError ? error.message : 'Не удалось получить ответ. Попробуйте ещё раз.'))
+    }, (error) => showError(error instanceof ApiError
+      ? chatErrorMessage(error.message)
+      : error instanceof TypeError ? 'Не удалось связаться с сервером. Попробуйте ещё раз.' : responseError))
     return true
   }
 

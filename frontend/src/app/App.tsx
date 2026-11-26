@@ -20,9 +20,11 @@ const FleetVehiclePage = lazy(() => import('../presentation/pages/fleet/FleetVeh
 
 function AppFrame() {
   const fleet = useMatch('/fleet/*')
+  const vehicle = useMatch('/mechanic/:vehicleId')
+  const width = fleet ? 'max-w-7xl' : vehicle ? 'max-w-3xl' : 'max-w-lg'
   return (
-    <div className={`mx-auto grid min-w-0 gap-5 px-4 py-5 sm:px-6 sm:py-8 ${fleet ? 'max-w-7xl' : 'max-w-lg'}`}>
-      <header className={fleet ? 'grid gap-4 sm:flex sm:items-center sm:justify-between' : 'grid gap-4'}>
+    <div className={`mx-auto grid min-w-0 gap-4 px-4 py-5 sm:px-6 sm:py-8 ${width}`}>
+      <header className={fleet || vehicle ? 'grid gap-4 sm:flex sm:items-center sm:justify-between' : 'grid gap-4'}>
         <div className="flex items-center gap-3 font-semibold">
           <img src="/icon-192.png" alt="" className="size-9 rounded-lg" />
           Цифровой механик

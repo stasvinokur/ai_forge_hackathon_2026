@@ -1,4 +1,4 @@
-import type { AgentAnswer, Citation, CitationPage } from './agent'
+import type { AgentAnswer, Citation, CitationPage, PartsOffers } from './agent'
 
 export interface ChatMessage {
   role: 'user' | 'agent'
@@ -12,6 +12,7 @@ export interface ChatTurn {
   question: string
   text: string
   answer?: AgentAnswer
+  partsOffers?: PartsOffers[]
   error?: string
 }
 

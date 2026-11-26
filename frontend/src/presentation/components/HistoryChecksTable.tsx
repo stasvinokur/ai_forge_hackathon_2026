@@ -12,16 +12,16 @@ export function HistoryChecksTable({ checks }: { checks: VehicleCheck[] }) {
   const titleId = useId()
 
   return (
-    <section className="panel @container grid min-w-0 gap-3 wrap-anywhere" aria-labelledby={titleId}>
+    <section className="panel @container grid min-w-0 gap-3" aria-labelledby={titleId}>
       <h2 id={titleId} className="text-lg font-semibold">История проверок</h2>
       {checks.length ? (
-        <table role="table" aria-labelledby={titleId} className="block w-full text-left text-sm @min-[35rem]:table">
-          <thead role="rowgroup" className="sr-only @min-[35rem]:not-sr-only">
+        <table role="table" aria-labelledby={titleId} className="block w-full text-left text-sm @min-[41rem]:table">
+          <thead role="rowgroup" className="sr-only @min-[41rem]:not-sr-only">
             <tr role="row" className="border-b border-slate-500 text-slate-300">
-              {columns.map((column) => <th role="columnheader" key={column} scope="col" className="p-2 font-medium">{column}</th>)}
+              {columns.map((column) => <th role="columnheader" key={column} scope="col" className="px-1.5 py-2 font-medium">{column}</th>)}
             </tr>
           </thead>
-          <tbody role="rowgroup" className="grid gap-2 @min-[35rem]:table-row-group">
+          <tbody role="rowgroup" className="grid gap-2 @min-[41rem]:table-row-group">
             {checks.map((check) => {
               const values = [
                 <time dateTime={check.checked_at}>{dateTime.format(new Date(check.checked_at))}</time>,
@@ -36,12 +36,12 @@ export function HistoryChecksTable({ checks }: { checks: VehicleCheck[] }) {
                 <tr
                   role="row"
                   key={check.session_id}
-                  className="grid gap-2 rounded-lg border border-slate-700 p-3 @min-[35rem]:table-row @min-[35rem]:border-0 @min-[35rem]:border-b @min-[35rem]:last:border-b-0"
+                  className="grid gap-2 rounded-lg border border-slate-700 p-3 @min-[41rem]:table-row @min-[41rem]:border-0 @min-[41rem]:border-b @min-[41rem]:last:border-b-0"
                 >
                   {values.map((value, index) => (
-                    <td role="cell" key={columns[index]} className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-2 align-top @min-[35rem]:table-cell @min-[35rem]:p-2">
-                      <span aria-hidden="true" className="text-slate-300 @min-[35rem]:hidden">{columns[index]}</span>
-                      <span className="min-w-0">{value}</span>
+                    <td role="cell" key={columns[index]} className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-2 align-top @min-[41rem]:table-cell @min-[41rem]:px-1.5 @min-[41rem]:py-2">
+                      <span aria-hidden="true" className="text-slate-300 @min-[41rem]:hidden">{columns[index]}</span>
+                      <span className={`min-w-0 ${index === 1 ? 'whitespace-nowrap' : 'wrap-break-word'}`}>{value}</span>
                     </td>
                   ))}
                 </tr>

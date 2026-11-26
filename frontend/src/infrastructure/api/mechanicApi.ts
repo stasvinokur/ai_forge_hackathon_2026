@@ -80,8 +80,11 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
       const query = engineModel ? `?${new URLSearchParams({ engine_model: engineModel })}` : ''
       return (await request(`/api/fleet${query}`, { signal })).json()
     },
-    async listAudit(signal) {
-      return (await request('/api/audit?limit=100', { signal })).json()
+    async listAudit({ vehicle_id, event, offset, limit }, signal) {
+      const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+      if (vehicle_id) query.set('vehicle_id', vehicle_id)
+      if (event) query.set('event', event)
+      return (await request(`/api/audit?${query}`, { signal })).json()
     },
     async getChatMessages({ vehicle_id, session_id }, signal) {
       const query = new URLSearchParams({ session_id })

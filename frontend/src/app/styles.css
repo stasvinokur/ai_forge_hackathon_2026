@@ -17,7 +17,7 @@
 
 @layer components {
   .panel {
-    @apply min-w-0 rounded-2xl border border-slate-700 bg-slate-800/50 p-5 sm:p-7;
+    @apply min-w-0 rounded-2xl border border-slate-700 bg-slate-800/50 p-4 sm:p-5;
   }
 
   .page-title {
@@ -41,7 +41,7 @@
   }
 
   .verdict-card {
-    @apply rounded-2xl border px-4 py-4;
+    @apply rounded-2xl border p-4 sm:p-5;
   }
 
   .verdict-green {

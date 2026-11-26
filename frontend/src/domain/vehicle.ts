@@ -54,7 +54,7 @@ export const triagePresentation: Record<Triage, { label: string; dot: string }> 
   normal: { label: 'Норма', dot: 'bg-emerald-400' },
   attention: { label: 'Требует внимания', dot: 'bg-amber-400' },
   quarantine: { label: 'Карантин', dot: 'bg-red-400' },
-  in_repair: { label: 'В ремонте', dot: 'bg-sky-400' },
+  in_repair: { label: 'Есть заявка', dot: 'bg-sky-400' },
 }
 
 export const checkStatusLabel: Record<CheckStatus, string> = {

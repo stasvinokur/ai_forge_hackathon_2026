@@ -8,7 +8,7 @@ import type { MechanicApi } from './ports'
 
 export interface TicketReview {
   draft: TicketDraft
-  pending?: 'urgency' | 'confirm'
+  pending?: 'urgency' | 'confirm' | 'status'
   message?: string
   urgencySaved?: boolean
 }
@@ -100,6 +100,19 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
   function confirm() {
     if (!review || receipt || !canSendTicket(review.draft.state)) return
     const { draft } = review
+    const { session_id } = draft.payload
+
+    function saveResult(stored: TicketDraft) {
+      save({ draft: stored })
+      if (stored.state !== 'created' || !stored.ticket_id) return
+      const { ticket_id, urgency } = stored
+      const { anomaly_type } = stored.payload
+      setConfirmed((current) => [...current.filter((ticket) => ticket.ticket_id !== ticket_id), {
+        ticket_id, session_id, anomaly_type, urgency,
+      }])
+      void queryClient.invalidateQueries({ queryKey: ['fleet', user?.login] })
+      void queryClient.invalidateQueries({ queryKey: ['vehicle-history', user?.login, vehicleId] })
+    }
 
     return run(review, 'confirm', async () => {
       try {
@@ -108,37 +121,30 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
           (result.state === 'created' && !result.ticket_id)) {
           throw new Error('Сервер не подтвердил результат отправки.')
         }
-        save({ draft: { ...draft, state: result.state, ticket_id: result.ticket_id, message: result.message } })
-        if (result.state === 'created' && result.ticket_id) {
-          const { session_id, anomaly_type } = draft.payload
-          const { urgency } = draft
-          const ticket_id = result.ticket_id
-          setConfirmed((current) => [...current.filter((ticket) => ticket.ticket_id !== ticket_id), {
-            ticket_id, session_id, anomaly_type, urgency,
-          }])
-          void queryClient.invalidateQueries({ queryKey: ['fleet', user?.login] })
-          void queryClient.invalidateQueries({ queryKey: ['vehicle-history', user?.login, vehicleId] })
-        }
+        saveResult({ ...draft, state: result.state, ticket_id: result.ticket_id, message: result.message })
       } catch (error) {
-        if (error instanceof ApiError && error.status === 502) {
-          save({ draft, message: `Заявка не отправлена: не удалось перепроверить результат диагностики. ${error.message}` })
-        } else if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
           const message = error.status === 409
             ? error.message
             : 'Не удалось подтвердить заявку. Проверьте карточку и попробуйте ещё раз.'
           save({ ...review, pending: undefined, message })
         } else {
-          save({ draft: { ...draft, state: 'unknown' } })
-          try {
-            const { draft: stored } = await api.getSessionState({ vehicle_id: vehicleId, session_id: draft.payload.session_id })
-            const sameRevision = stored?.draft_id === draft.draft_id && stored.revision === draft.revision
-            if (stored && stored.payload.vehicle_id === vehicleId && stored.payload.session_id === draft.payload.session_id &&
-              !canSendTicket(stored.state) && (stored.state !== 'failed' || sameRevision)) {
-              save({ draft: stored })
+          save({ draft, pending: 'status' })
+          const snapshot = await api.getSessionState({ vehicle_id: vehicleId, session_id }).catch(() => undefined)
+          const stored = snapshot?.draft
+          if (stored && stored.payload.vehicle_id === vehicleId && stored.payload.session_id === session_id) {
+            const sameRevision = stored.draft_id === draft.draft_id && stored.revision === draft.revision
+            if (stored.state === 'created' && stored.ticket_id ||
+              sameRevision && (stored.state === 'sending' || stored.state === 'unknown' || stored.state === 'failed')) {
+              saveResult(stored)
+              return
             }
-          } catch {
-            // До подтверждения сервером исход остаётся неизвестным.
+            if (error instanceof ApiError && error.status === 502 && sameRevision && canSendTicket(stored.state)) {
+              save({ draft: stored, message: 'Заявка не отправлена. Попробуйте подтвердить её ещё раз.' })
+              return
+            }
           }
+          save({ draft: { ...draft, state: 'unknown' } })
         }
       } finally {
         void queryClient.invalidateQueries({ queryKey: ['tickets', user?.login, vehicleId] })

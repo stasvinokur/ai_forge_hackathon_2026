@@ -1314,6 +1314,31 @@
               }
             ],
             "title": "Norms Conflict"
+          },
+          "parts_offers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartsOffers"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parts Offers"
+          },
+          "parts_search_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parts Search Notice"
           }
         },
         "type": "object",
@@ -1974,6 +1999,55 @@
           "condition"
         ],
         "title": "NormConflictRow"
+      },
+      "PartsOffer": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "domain": {
+            "type": "string",
+            "title": "Domain"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "domain",
+          "snippet"
+        ],
+        "title": "PartsOffer"
+      },
+      "PartsOffers": {
+        "properties": {
+          "designation": {
+            "type": "string",
+            "title": "Designation"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/PartsOffer"
+            },
+            "type": "array",
+            "title": "Offers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "designation",
+          "offers"
+        ],
+        "title": "PartsOffers"
       },
       "Reference": {
         "properties": {

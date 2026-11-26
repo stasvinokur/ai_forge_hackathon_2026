@@ -22,7 +22,7 @@ export function usePdfPage(api: MechanicApi, { citation, highlight }: CitationTa
       } catch (error) {
         if (!signal.aborted) {
           setPage({ error: error instanceof ApiError && error.status === 404
-            ? 'PDF не загружен.'
+            ? 'Руководство не загружено.'
             : 'Не удалось загрузить страницу руководства.' })
         }
       }

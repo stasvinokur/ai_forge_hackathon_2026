@@ -3,14 +3,25 @@ import type { SpeechInput, SpeechInputError, SpeechInputSession } from './speech
 
 type VoiceState =
   | { status: 'idle'; error?: SpeechInputError }
+  | { status: 'intro' }
   | { status: 'recording' }
   | { status: 'pending'; message: string }
 
 const autoSendDelay = 1500
+const voiceIntroKey = 'mechanic.voice-intro-seen'
+
+function hasSeenIntro() {
+  try {
+    return sessionStorage.getItem(voiceIntroKey) === '1'
+  } catch {
+    return false
+  }
+}
 
 export function useVoiceQuestion(speechInput: SpeechInput, ask: (message: string) => boolean, disabled: boolean, visible: boolean) {
   const [question, setQuestion] = useState('')
   const [voice, setVoice] = useState<VoiceState>({ status: 'idle' })
+  const [introSeen, setIntroSeen] = useState(hasSeenIntro)
   const active = useRef<SpeechInputSession | undefined>(undefined)
   const availability = speechInput.availability()
 
@@ -47,7 +58,20 @@ export function useVoiceQuestion(speechInput: SpeechInput, ask: (message: string
   }
 
   function start() {
-    if (disabled || !visible || availability !== 'available' || active.current || voice.status !== 'idle') return
+    if (disabled || !visible || availability !== 'available' || active.current) return
+    if (voice.status === 'idle' && !introSeen) {
+      setVoice({ status: 'intro' })
+      return
+    }
+    if (voice.status !== 'idle' && voice.status !== 'intro') return
+    if (voice.status === 'intro') {
+      setIntroSeen(true)
+      try {
+        sessionStorage.setItem(voiceIntroKey, '1')
+      } catch {
+        // Подсказка уже прочитана в текущем чате.
+      }
+    }
     const withDraft = (text: string) => text ? [question.trimEnd(), text].filter(Boolean).join(' ') : question
     const session = speechInput.createSession({
       onTranscript(text) {

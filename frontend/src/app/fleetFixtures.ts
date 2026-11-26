@@ -47,7 +47,10 @@ const normal = Array.from({ length: 25 }, (_, index): FleetVehicle => ({
   reason: 'Проверка не выявила отклонений.', repeat_codes: [],
 }))
 
-export function fleetFixture({ role = 'chief' }: { role?: 'chief' | 'mechanic' } = {}) {
+export function fleetFixture({ role = 'chief', auditHistory = [] }: {
+  role?: 'chief' | 'mechanic'
+  auditHistory?: Partial<AuditRecord>[]
+} = {}) {
   let ticketCreated = false
 
   return {
@@ -85,17 +88,24 @@ export function fleetFixture({ role = 'chief' }: { role?: 'chief' | 'mechanic' }
             ticket_allowed: false, ticket_block_reason: null, draft: null,
           })
         case '/api/vehicles':
-          return Response.json([vehicle])
+          return Response.json([vehicle, ...quarantined, ...attention, ...normal])
         case `/api/chat/${plate}/messages`:
           return Response.json([])
         case '/api/tickets':
           return Response.json(url.searchParams.get('vehicle_id') === plate ? tickets : [])
-        case '/api/audit':
-          return Response.json([
+        case '/api/audit': {
+          const event = url.searchParams.get('event')
+          const selectedVehicle = url.searchParams.get('vehicle_id')
+          const offset = Number(url.searchParams.get('offset') ?? '0')
+          const limit = Number(url.searchParams.get('limit') ?? '100')
+          const records = [
+            ...auditHistory.map((record) => ({ ...audit, ...record })),
             audit,
             { ...audit, vehicle_id: 'A100AA98', question: 'Как проверить охлаждение?', cost: '0' },
             { ...audit, event: 'login', question: 'Запись о входе' },
-          ] satisfies AuditRecord[])
+          ].filter((record) => (!event || record.event === event) && (!selectedVehicle || record.vehicle_id === selectedVehicle))
+          return Response.json(records.slice(offset, offset + limit))
+        }
         default:
           return Response.json({ detail: 'Маршрут не найден.' }, { status: 404 })
       }

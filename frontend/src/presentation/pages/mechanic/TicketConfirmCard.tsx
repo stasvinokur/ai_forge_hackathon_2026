@@ -17,6 +17,8 @@ export function TicketConfirmCard({ review, anomalyTitle, ticketAllowed, busy, c
   const { draft, pending, message, urgencySaved } = review
   const { vehicle_id, session_id, anomaly_type, conclusion, operations, spare_parts } = draft.payload
   const failed = draft.state === 'failed'
+  const failureDetail = message || draft.message
+  const failureMessage = failureDetail && !/[a-z]/iu.test(failureDetail) ? failureDetail : 'Не удалось отправить заявку.'
   const sending = pending === 'confirm' || draft.state === 'sending'
   const canSend = ticketAllowed && canSendTicket(draft.state)
   const sources = draft.references_ui.map(({ manual, ...page }) => ({ ...page, designation: manual }))
@@ -84,12 +86,12 @@ export function TicketConfirmCard({ review, anomalyTitle, ticketAllowed, busy, c
       <div className="grid gap-2 border-t border-slate-700 pt-4 empty:hidden">
         {draft.state === 'unknown' && (
           <p role="alert" className="rounded-lg border border-amber-700 bg-amber-950/55 px-3 py-2 text-amber-100">
-            {draft.message || unknownTicketMessage}
+            {unknownTicketMessage}
           </p>
         )}
         {(failed || message) && (
           <p role="alert" className="rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-red-200">
-            {message || draft.message || 'Не удалось отправить заявку.'}
+            {failureMessage}
           </p>
         )}
         {ticketAllowed && failed && (
@@ -98,6 +100,7 @@ export function TicketConfirmCard({ review, anomalyTitle, ticketAllowed, busy, c
           </button>
         )}
         {sending && <p role="status" className="text-sm text-slate-300">Отправляю заявку в ТОиР…</p>}
+        {pending === 'status' && <p role="status" className="text-sm text-slate-300">Уточняю статус заявки…</p>}
         {(draft.state === 'sending' || draft.state === 'unknown') && (
           <button type="button" className="secondary-button w-full" disabled={busy} onClick={refresh}>Проверить статус заявки</button>
         )}

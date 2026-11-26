@@ -1,6 +1,7 @@
 import { Link, useSearchParams } from 'react-router'
 import { useAudit } from '../../../application/fleet'
 import type { MechanicApi } from '../../../application/ports'
+import { useVehicles } from '../../../application/vehicles'
 import { formatCitation } from '../../../domain/chat'
 import type { AuditRecord } from '../../../domain/fleet'
 
@@ -11,6 +12,7 @@ const toolNames: Readonly<Record<string, string>> = {
   read_page: 'Чтение страницы',
   get_vehicle_history: 'История машины',
   draft_ticket: 'Черновик заявки',
+  search_parts: 'Поиск запчастей',
 }
 
 function AuditTurn({ record }: { record: AuditRecord }) {
@@ -35,7 +37,7 @@ function AuditTurn({ record }: { record: AuditRecord }) {
       <dl className="grid min-w-0 gap-x-3 gap-y-3 border-t border-slate-700 pt-3 text-sm sm:grid-cols-2 2xl:grid-cols-3">
         <div className="min-w-0">
           <dt className="text-slate-300">Инструменты</dt>
-          <dd>{record.tools.map((tool) => Object.hasOwn(toolNames, tool) ? toolNames[tool] : tool).join(', ') || '—'}</dd>
+          <dd>{record.tools.map((tool) => Object.hasOwn(toolNames, tool) ? toolNames[tool] : 'Неизвестный инструмент').join(', ') || '—'}</dd>
         </div>
         <div className="min-w-0">
           <dt className="text-slate-300">Источники</dt>
@@ -50,8 +52,8 @@ function AuditTurn({ record }: { record: AuditRecord }) {
           <dd>Вход {record.tokens_in?.toLocaleString('ru-RU') ?? '—'} · выход {record.tokens_out?.toLocaleString('ru-RU') ?? '—'}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-slate-300">Стоимость</dt>
-          <dd>{record.cost === null ? '—' : `${record.cost.replace('.', ',')} USD`}</dd>
+          <dt className="text-slate-300">Стоимость, долл. США</dt>
+          <dd>{record.cost === null ? '—' : record.cost.replace('.', ',')}</dd>
         </div>
         <div className="min-w-0">
           <dt className="text-slate-300">Задержка</dt>
@@ -65,11 +67,13 @@ function AuditTurn({ record }: { record: AuditRecord }) {
 export function AuditLogPage({ api }: { api: MechanicApi }) {
   const [filters, setFilters] = useSearchParams()
   const vehicle = filters.get('vehicle') ?? ''
-  const audit = useAudit(api)
-  const turns = audit.data?.filter(({ event }) => event === 'agent_turn') ?? []
-  const vehicles = [...new Set([vehicle, ...turns.map(({ vehicle_id }) => vehicle_id ?? '')].filter(Boolean))]
+  const audit = useAudit(api, vehicle)
+  const fleet = useVehicles(api)
+  const turns = audit.data?.pages.flat() ?? []
+  const fleetIds = fleet.data?.map(({ vehicle_id }) => vehicle_id) ?? []
+  const auditIds = turns.flatMap(({ vehicle_id }) => vehicle_id ? [vehicle_id] : [])
+  const vehicles = [...new Set([vehicle, ...fleetIds, ...auditIds].filter(Boolean))]
     .sort((left, right) => left.localeCompare(right, 'ru'))
-  const matches = vehicle ? turns.filter(({ vehicle_id }) => vehicle_id === vehicle) : turns
 
   return (
     <main className="grid min-w-0 gap-4">
@@ -88,16 +92,26 @@ export function AuditLogPage({ api }: { api: MechanicApi }) {
         </label>
       </div>
       {audit.isPending && <p role="status" className="panel">Загружаем журнал…</p>}
-      {audit.isError && (
+      {audit.isError && !audit.isFetchNextPageError && (
         <div className="panel">
           <p role="alert">Не удалось загрузить журнал агента.</p>
           <button className="secondary-button mt-3" onClick={() => void audit.refetch()}>Повторить</button>
         </div>
       )}
-      {audit.isSuccess && matches.length === 0 && <p className="panel text-slate-300">Ходов агента по этому фильтру пока нет.</p>}
-      <ul aria-label="Ходы агента" className="grid min-w-0 gap-3 lg:grid-cols-2">
-        {matches.map((record, index) => <AuditTurn key={`${record.ts}:${record.login}:${index}`} record={record} />)}
-      </ul>
+      {audit.isSuccess && turns.length === 0 && <p className="panel text-slate-300">Ходов агента по этому фильтру пока нет.</p>}
+      {turns.length > 0 && (
+        <ul aria-label="Ходы агента" className="grid min-w-0 gap-4 lg:grid-cols-2">
+          {turns.map((record, index) => <AuditTurn key={`${record.ts}:${record.login}:${index}`} record={record} />)}
+        </ul>
+      )}
+      {audit.isFetchNextPageError && <p role="alert" className="text-red-200">Не удалось загрузить следующие записи.</p>}
+      {audit.hasNextPage && (
+        <button type="button" className="secondary-button justify-self-center" disabled={audit.isFetching}
+          onClick={() => void audit.fetchNextPage({ cancelRefetch: false })}
+        >
+          {audit.isFetchingNextPage ? 'Загружаем…' : audit.isFetchNextPageError ? 'Повторить загрузку' : 'Показать ещё'}
+        </button>
+      )}
     </main>
   )
 }

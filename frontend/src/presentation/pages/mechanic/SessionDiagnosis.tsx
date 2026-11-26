@@ -41,7 +41,7 @@ export function SessionDiagnosis({ api, vehicleId, check, engine, ticket, speech
         </div>
       )}
       <div className="grid min-w-0 gap-3 empty:hidden" aria-live="polite">
-        {verdict && <VerdictCard verdict={verdict} />}
+        {verdict && <VerdictCard verdict={verdict} blockReason={state.ticket_block_reason} />}
       </div>
       {state?.injection_detected && <InjectionBanner />}
       {!stateError && canConfirmInspection(state) && (

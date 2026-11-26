@@ -40,6 +40,18 @@ export interface NormConflictRow {
   condition: string
 }
 
+export interface PartsOffer {
+  title: string
+  url: string
+  domain: string
+  snippet: string
+}
+
+export interface PartsOffers {
+  designation: string
+  offers: PartsOffer[]
+}
+
 export interface AgentAnswer {
   kind: 'direct' | 'diagnostic'
   sections: Partial<Record<'answer' | 'observations' | 'hypotheses' | 'limitations', string>> &
@@ -47,6 +59,8 @@ export interface AgentAnswer {
   citations: Citation[]
   refusal_reason: string | null
   norms_conflict?: NormConflictRow[] | null
+  parts_offers?: PartsOffers[] | null
+  parts_search_notice?: string | null
 }
 
 interface AgentEventData {
@@ -55,6 +69,7 @@ interface AgentEventData {
   delta: { text: string }
   verdict: Verdict
   injection_warning: { message: string }
+  parts_offers: PartsOffers
   ticket_draft: TicketDraft
   answer: AgentAnswer
   error: { message: string }

@@ -97,6 +97,9 @@ export function ChatAnswer({ answer, engine, open }: {
           <ChatText text={limitations} />
         </section>
       )}
+      {answer.parts_search_notice && (
+        <p role="status" className="text-sm text-slate-300">{answer.parts_search_notice}</p>
+      )}
     </>
   )
 }

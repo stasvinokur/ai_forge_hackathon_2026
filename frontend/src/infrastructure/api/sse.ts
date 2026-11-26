@@ -5,6 +5,7 @@ const eventNames: Record<AgentEvent['event'], true> = {
   delta: true,
   verdict: true,
   injection_warning: true,
+  parts_offers: true,
   ticket_draft: true,
   answer: true,
   error: true,

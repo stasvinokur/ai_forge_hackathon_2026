@@ -2,11 +2,14 @@ import { Link, useSearchParams } from 'react-router'
 import { useFleet } from '../../../application/fleet'
 import type { MechanicApi } from '../../../application/ports'
 import { useTicketHistory } from '../../../application/tickets'
+import { useVehicleHistory } from '../../../application/vehicles'
 import type { FleetVehicle } from '../../../domain/fleet'
 import { triagePresentation } from '../../../domain/vehicle'
 import type { Triage } from '../../../domain/vehicle'
 
 const statuses: Triage[] = ['normal', 'attention', 'quarantine', 'in_repair']
+const plural = new Intl.PluralRules('ru-RU')
+const checkNouns = { one: 'проверка', few: 'проверки' }
 const counterColor: Record<Triage, string> = {
   normal: 'border-emerald-700 bg-emerald-950/45 text-emerald-200',
   attention: 'border-amber-700 bg-amber-950/45 text-amber-200',
@@ -16,16 +19,35 @@ const counterColor: Record<Triage, string> = {
 
 function TicketNumbers({ api, vehicleId }: { api: MechanicApi; vehicleId: string }) {
   const tickets = useTicketHistory(api, vehicleId)
-  if (tickets.isPending) return <span role="status">Заявка есть · загружаем номер…</span>
-  if (tickets.isError) return <span>Заявка есть · номер недоступен</span>
-  if (!tickets.data.length) return <span>Заявка есть</span>
+  if (tickets.isPending) return <span role="status">Загружаем номер заявки…</span>
+  if (tickets.isError || !tickets.data.length) return <span>Номер заявки недоступен</span>
   return <span>Заявки · {tickets.data.map(({ ticket_id }) => ticket_id).join(', ')}</span>
+}
+
+function RepeatCounts({ api, vehicle }: { api: MechanicApi; vehicle: FleetVehicle }) {
+  const history = useVehicleHistory(api, vehicle.vehicle_id)
+  if (!history.data) {
+    return <p>Повторы кодов · {vehicle.repeat_codes.join(', ')} ({history.isPending ? 'загружаем количество' : 'количество недоступно'})</p>
+  }
+  const counts = new Map<string, number>()
+  for (const check of history.data.checks) {
+    if (check.status === 'anomaly' && check.anomaly_type) {
+      counts.set(check.anomaly_type, (counts.get(check.anomaly_type) ?? 0) + 1)
+    }
+  }
+  const repeats = vehicle.repeat_codes.flatMap((code) => {
+    const count = counts.get(code) ?? 0
+    const form = plural.select(count)
+    const noun = form === 'one' || form === 'few' ? checkNouns[form] : 'проверок'
+    return count > 1 ? [`${code} — ${count} ${noun}`] : []
+  })
+  return <p>Повторы кодов · {repeats.join(', ') || 'нет'}</p>
 }
 
 function FleetVehicleRow({ api, vehicle }: { api: MechanicApi; vehicle: FleetVehicle }) {
   const triage = triagePresentation[vehicle.triage]
   return (
-    <li className="panel grid gap-3 p-4 wrap-anywhere md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)] sm:p-4">
+    <li className="panel grid gap-3 wrap-anywhere md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]">
       <div className="min-w-0">
         <Link
           className="inline-flex min-h-11 items-center text-lg font-bold tracking-wide text-sky-200 underline-offset-4 hover:underline"
@@ -44,8 +66,8 @@ function FleetVehicleRow({ api, vehicle }: { api: MechanicApi; vehicle: FleetVeh
         <p className="text-sm text-slate-200">{vehicle.reason}</p>
       </div>
       <div className="grid min-w-0 content-start gap-1 text-sm text-slate-300">
-        <p>Повторы кодов · {vehicle.repeat_codes.join(', ') || 'нет'}</p>
-        <p>{vehicle.has_ticket ? <TicketNumbers api={api} vehicleId={vehicle.vehicle_id} /> : 'Заявок нет'}</p>
+        {vehicle.repeat_codes.length ? <RepeatCounts api={api} vehicle={vehicle} /> : <p>Повторы кодов · нет</p>}
+        {vehicle.has_ticket ? <TicketNumbers api={api} vehicleId={vehicle.vehicle_id} /> : <p>Заявок нет</p>}
       </div>
     </li>
   )
@@ -72,7 +94,7 @@ export function FleetOverviewPage({ api }: { api: MechanicApi }) {
   }
 
   return (
-    <main className="grid min-w-0 gap-5">
+    <main className="grid min-w-0 gap-4">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="page-title">Парк техники</h1>
         <label className="grid w-full min-w-0 gap-1 text-sm font-medium sm:w-64">
