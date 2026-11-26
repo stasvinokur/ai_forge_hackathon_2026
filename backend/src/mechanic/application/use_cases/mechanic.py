@@ -9,46 +9,51 @@ from typing import Literal
 from pydantic import BaseModel, JsonValue
 
 from mechanic.application.agent import Agent, AgentEvent
-from mechanic.application.agent.events import CheckContext, evidence_citations
+from mechanic.application.agent.events import VerdictSnapshot, evidence_citations
 from mechanic.application.errors import (
     UNKNOWN_TICKET_MESSAGE,
     ContractError,
     DraftConflict,
     ExternalServiceError,
+    InspectionConflict,
     NotFound,
 )
 from mechanic.application.ports import (
     DiagnosticsPort,
+    LLMUsage,
     MechanicStore,
     ToirPort,
     VehicleRepo,
 )
 from mechanic.application.records import (
     AuditEntry,
+    CheckContext,
     StoredDraft,
     StoredMessage,
     StoredTicket,
 )
+from mechanic.application.vehicle_checks import resolve_check
 from mechanic.domain.models import (
     AnomalyCode,
-    Diagnosis,
     DiagnosisStatus,
     DiagnosticSession,
+    Reference,
     Ticket,
     TicketDraft,
     TicketState,
     Urgency,
     User,
     Vehicle,
-    Verdict,
     VerdictColor,
 )
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
-from mechanic.domain.rules.injection import sanitize_diagnosis, sanitize_external_text
+from mechanic.domain.rules.injection import sanitize_diagnosis
 from mechanic.domain.rules.ticket_policy import (
+    TicketBlockReason,
     TicketPolicyError,
     UrgencyRule,
     recommend_urgency,
+    ticket_availability,
     transition_ticket,
     validate_ticket_request,
 )
@@ -70,10 +75,7 @@ _FLEET_ORDER = {
 }
 
 
-class DiagnosisResult(BaseModel, frozen=True):
-    diagnosis: Diagnosis
-    verdict: Verdict
-    injection_detected: bool
+class DiagnosisResult(CheckContext, frozen=True):
     inspection_confirmed: bool
 
 
@@ -99,11 +101,30 @@ class TicketConfirmation(BaseModel, frozen=True):
         )
 
 
+class TicketReferenceView(Reference, frozen=True):
+    doc_id: str
+
+
 class TicketDraftView(TicketDraft, frozen=True):
     revision: int
     recommended_urgency: Urgency
     urgency: Urgency
     urgency_reason: str
+    references_ui: tuple[TicketReferenceView, ...]
+
+
+class SessionDraftView(TicketDraftView, frozen=True):
+    ticket_id: str | None
+    message: str | None
+
+
+class SessionState(BaseModel, frozen=True):
+    verdict: VerdictSnapshot | None
+    injection_detected: bool
+    inspection_confirmed: bool
+    ticket_allowed: bool
+    ticket_block_reason: TicketBlockReason | None
+    draft: SessionDraftView | None
 
 
 class VehicleHistory(BaseModel, frozen=True):
@@ -147,18 +168,56 @@ class MechanicService:
         self._applicability = applicability
         self._thresholds = thresholds
         self._urgency_rules = urgency_rules
-        self._checks: dict[tuple[str, str], CheckContext] = {}
         self._announced_checks: dict[
             tuple[str, str, str], tuple[CheckContext, bool]
         ] = {}
 
     async def get_diagnosis(self, vehicle_id: str, session_id: str) -> DiagnosisResult:
-        vehicle = self._vehicles.get_vehicle(vehicle_id)
+        vehicle, _ = resolve_check(self._vehicles, vehicle_id, session_id)
         result = await self._diagnose(vehicle, session_id)
-        self._checks[(vehicle_id, session_id)] = CheckContext(
-            result.diagnosis, result.verdict, result.injection_detected
-        )
+        self._store.save_check(result)
         return result
+
+    def validate_chat_selection(self, vehicle_id: str, session_id: str | None) -> None:
+        if session_id is None:
+            self._vehicles.get_vehicle(vehicle_id)
+        else:
+            resolve_check(self._vehicles, vehicle_id, session_id)
+
+    def session_state(self, vehicle_id: str, session_id: str) -> SessionState:
+        vehicle, session = resolve_check(self._vehicles, vehicle_id, session_id)
+        check = self._store.get_check(vehicle_id, session_id)
+        inspected = self._store.has_confirmed_inspection(vehicle_id, session_id)
+        diagnosis = check.diagnosis if check is not None else session
+        verdict = (
+            check.verdict
+            if check is not None
+            else assess_verdict(vehicle, session, self._applicability, self._thresholds)
+        )
+        allowed, reason = ticket_availability(
+            vehicle,
+            diagnosis,
+            verdict,
+            self._applicability,
+            inspection_confirmed=inspected,
+        )
+        draft = self._store.latest_draft(vehicle_id, session_id)
+        return SessionState(
+            verdict=VerdictSnapshot.from_check(check, inspected)
+            if check is not None
+            else None,
+            injection_detected=check is not None and check.injection_detected,
+            inspection_confirmed=inspected,
+            ticket_allowed=allowed,
+            ticket_block_reason=reason,
+            draft=SessionDraftView(
+                **self.draft_view(draft).model_dump(),
+                ticket_id=draft.ticket_id,
+                message=draft.message,
+            )
+            if draft is not None
+            else None,
+        )
 
     async def _diagnose(self, vehicle: Vehicle, session_id: str) -> DiagnosisResult:
         vehicle_id = vehicle.vehicle_id
@@ -166,12 +225,6 @@ class MechanicService:
         if (raw.vehicle_id, raw.session_id) != (vehicle_id, session_id):
             raise ContractError("Сервис диагностики вернул результат другой проверки.")
         diagnosis, detected = sanitize_diagnosis(raw)
-        if diagnosis.anomaly_title:
-            title = sanitize_external_text(diagnosis.anomaly_title)
-            diagnosis = diagnosis.model_copy(
-                update={"anomaly_title": title.text or None}
-            )
-            detected = detected or title.detected
         return DiagnosisResult(
             diagnosis=diagnosis,
             verdict=assess_verdict(
@@ -199,7 +252,9 @@ class MechanicService:
         )
         check_key = (vehicle_id, session_id) if session_id is not None else None
         announcement_key = (user.login, *check_key) if check_key is not None else None
-        cached_check = self._checks.get(check_key) if check_key is not None else None
+        cached_check = (
+            self._store.get_check(*check_key) if check_key is not None else None
+        )
         previous = (
             self._announced_checks.get(announcement_key) if announcement_key else None
         )
@@ -207,11 +262,15 @@ class MechanicService:
         evidence: list[JsonValue] = []
         answer: dict[str, JsonValue] | None = None
         done: AgentEvent | None = None
-        usage: dict[str, JsonValue] = {}
+        usage: LLMUsage | None = None
         draft_id: JsonValue = None
         error: JsonValue = None
         error_detail: str | None = None
-        duplicate_verdict = False
+
+        def record_usage(current: LLMUsage) -> None:
+            nonlocal usage
+            usage = current
+
         try:
             async with aclosing(
                 self._agent.run_turn(
@@ -223,31 +282,24 @@ class MechanicService:
                     inspection_confirmed=inspection_confirmed,
                     cached_check=cached_check,
                     announce_check=previous != (cached_check, inspection_confirmed),
+                    on_usage=record_usage,
                 )
             ) as events:
                 async for event in events:
                     if event.event == "done":
                         done = event
                         error_detail = event.error_detail
-                        event_usage = event.data.get("usage")
-                        if isinstance(event_usage, dict):
-                            usage = event_usage
                         break
                     if event.event == "tool_started":
                         tools.append(event.data["tool"])
                     elif event.event == "verdict" and event.check is not None:
-                        if check_key is not None and announcement_key is not None:
-                            announcement = (event.check, inspection_confirmed)
-                            self._checks[check_key] = event.check
-                            duplicate_verdict = (
-                                self._announced_checks.get(announcement_key)
-                                == announcement
+                        if event.check != cached_check:
+                            self._store.save_check(event.check)
+                        if announcement_key is not None:
+                            self._announced_checks[announcement_key] = (
+                                event.check,
+                                inspection_confirmed,
                             )
-                            if duplicate_verdict:
-                                continue
-                            self._announced_checks[announcement_key] = announcement
-                    elif event.event == "injection_warning" and duplicate_verdict:
-                        continue
                     elif event.event == "ticket_draft":
                         draft = self._store.save_draft(
                             TicketDraft.model_validate(event.data),
@@ -284,10 +336,12 @@ class MechanicService:
                     "answer_kind": answer.get("kind") if answer is not None else None,
                     "draft_id": draft_id,
                     "ticket_id": None,
-                    "tokens_in": usage.get("prompt"),
-                    "tokens_out": usage.get("completion"),
-                    "cached_tokens": usage.get("cached_tokens"),
-                    "cost": usage.get("cost"),
+                    "tokens_in": usage.prompt if usage is not None else None,
+                    "tokens_out": usage.completion if usage is not None else None,
+                    "cached_tokens": usage.cached_tokens if usage is not None else None,
+                    "cost": str(usage.cost)
+                    if usage is not None and usage.cost is not None
+                    else None,
                     "latency_ms": round((monotonic() - started) * 1000, 3),
                     "error": error,
                     "error_detail": error_detail,
@@ -311,16 +365,26 @@ class MechanicService:
     async def confirm_inspection(
         self, *, user: User, vehicle_id: str, session_id: str
     ) -> None:
-        result = await self.get_diagnosis(vehicle_id, session_id)
-        if (
-            result.verdict.color != VerdictColor.YELLOW_PRELIMINARY
-            or result.diagnosis.status != DiagnosisStatus.ANOMALY
-            or result.diagnosis.anomaly_type is None
-        ):
+        vehicle, _ = resolve_check(self._vehicles, vehicle_id, session_id)
+        result = await self._diagnose(vehicle, session_id)
+        allowed, reason = ticket_availability(
+            vehicle,
+            result.diagnosis,
+            result.verdict,
+            self._applicability,
+            inspection_confirmed=True,
+        )
+        if reason == TicketBlockReason.INAPPLICABLE:
+            raise InspectionConflict(reason)
+        if not allowed:
+            raise TicketPolicyError(reason)
+        if result.verdict.color != VerdictColor.YELLOW_PRELIMINARY:
             raise TicketPolicyError(
                 "Подтверждение осмотра доступно для предварительного вердикта об отклонении."
             )
         self._store.record_inspection(user.login, result.diagnosis)
+        if self._store.get_check(vehicle_id, session_id) is not None:
+            self._store.save_check(result)
 
     def update_draft(
         self,
@@ -351,6 +415,11 @@ class MechanicService:
         return self._store.revise_draft(edited, login=user.login)
 
     def draft_view(self, draft: StoredDraft) -> TicketDraftView:
+        doc_ids = {
+            ref: chunk.doc_id
+            for chunk in draft.cited_evidence
+            for ref in chunk.references
+        }
         return TicketDraftView(
             draft_id=draft.draft_id,
             revision=draft.revision,
@@ -361,6 +430,12 @@ class MechanicService:
                 draft.payload.anomaly_type, self._urgency_rules
             ).reason,
             payload=draft.payload,
+            references_ui=tuple(
+                TicketReferenceView(
+                    manual=ref.manual, pdf_page=ref.pdf_page, doc_id=doc_ids[ref]
+                )
+                for ref in draft.payload.references
+            ),
         )
 
     async def confirm_ticket(
@@ -372,6 +447,7 @@ class MechanicService:
         vehicle_id, session_id = draft.payload.vehicle_id, draft.payload.session_id
         vehicle = self._vehicles.get_vehicle(vehicle_id)
         result = await self._diagnose(vehicle, session_id)
+        self._store.save_check(result)
         validate_ticket_request(
             draft.payload,
             vehicle,
@@ -415,6 +491,9 @@ class MechanicService:
 
     def _draft_at_revision(self, draft_id: str, revision: int) -> StoredDraft:
         draft = self._store.get_draft(draft_id)
+        resolve_check(
+            self._vehicles, draft.payload.vehicle_id, draft.payload.session_id
+        )
         if draft.revision != revision:
             raise DraftConflict(
                 "Ревизия черновика устарела. Обновите карточку и подтвердите снова."
@@ -444,7 +523,7 @@ class MechanicService:
     def chat_messages(
         self, vehicle_id: str, session_id: str | None
     ) -> tuple[StoredMessage, ...]:
-        self._vehicles.get_vehicle(vehicle_id)
+        self.validate_chat_selection(vehicle_id, session_id)
         return self._store.list_messages(vehicle_id, session_id)
 
     def list_tickets(self, vehicle_id: str | None = None) -> tuple[StoredTicket, ...]:

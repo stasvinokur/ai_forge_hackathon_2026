@@ -7,7 +7,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import Lifespan
 
-from mechanic.application.errors import DraftConflict, ExternalServiceError, NotFound
+from mechanic.application.errors import (
+    DraftConflict,
+    ExternalServiceError,
+    InspectionConflict,
+    NotFound,
+)
 from mechanic.domain.rules.ticket_policy import TicketPolicyError
 
 
@@ -23,7 +28,7 @@ def _external_error(_request: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(error)}, status_code=502)
 
 
-def _draft_conflict(_request: Request, error: Exception) -> JSONResponse:
+def _conflict(_request: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(error)}, status_code=409)
 
 
@@ -36,7 +41,8 @@ def create_app(*, lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
     app.add_exception_handler(RequestValidationError, _request_validation_error)
     app.add_exception_handler(NotFound, _not_found)
     app.add_exception_handler(ExternalServiceError, _external_error)
-    app.add_exception_handler(DraftConflict, _draft_conflict)
+    app.add_exception_handler(DraftConflict, _conflict)
+    app.add_exception_handler(InspectionConflict, _conflict)
     app.add_exception_handler(TicketPolicyError, _ticket_policy_error)
 
     @app.get("/api/health")

@@ -69,6 +69,7 @@ class Evidence(BaseModel, frozen=True):
     engines: tuple[NonEmptyText, ...] = ()
     variant_note: str | None = None
     section: str | None = None
+    source_mode: Literal["operation", "repair", "bench"] | None = None
     context: str | None = None
     text: NonEmptyText
     score: float | None = None

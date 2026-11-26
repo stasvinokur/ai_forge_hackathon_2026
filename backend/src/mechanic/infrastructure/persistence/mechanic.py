@@ -11,9 +11,11 @@ from pydantic import JsonValue, TypeAdapter
 from mechanic.application.errors import UNKNOWN_TICKET_MESSAGE, DraftConflict, NotFound
 from mechanic.application.records import (
     AuditEntry,
+    CheckContext,
     StoredDraft,
     StoredMessage,
     StoredTicket,
+    answer_text,
 )
 from mechanic.domain.models import Diagnosis, Evidence, TicketDraft, TicketRequest
 from mechanic.infrastructure.persistence.database import Database, append_audit
@@ -23,6 +25,10 @@ _INSPECTION_SQL = """
     SELECT 1 FROM audit_log WHERE event = 'inspection_confirmed'
       AND json_extract(details, '$.vehicle_id') = ?
       AND json_extract(details, '$.session_id') = ?
+"""
+_DRAFT_SQL = """
+    SELECT d.*, t.ticket_id FROM ticket_drafts AS d
+    LEFT JOIN tickets AS t ON t.draft_id = d.draft_id
 """
 
 
@@ -53,6 +59,32 @@ def _draft_details(draft: StoredDraft) -> dict[str, JsonValue]:
 class SQLiteMechanicStore:
     def __init__(self, database: Database) -> None:
         self._database = database
+
+    def get_check(self, vehicle_id: str, session_id: str) -> CheckContext | None:
+        with self._database.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT snapshot FROM diagnosis_snapshots
+                WHERE vehicle_id = ? AND session_id = ?
+                """,
+                (vehicle_id, session_id),
+            ).fetchone()
+        return CheckContext.model_validate_json(row[0]) if row is not None else None
+
+    def save_check(self, check: CheckContext) -> None:
+        with self._database.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO diagnosis_snapshots (vehicle_id, session_id, snapshot)
+                VALUES (?, ?, ?)
+                ON CONFLICT (vehicle_id, session_id) DO UPDATE SET snapshot = excluded.snapshot
+                """,
+                (
+                    check.diagnosis.vehicle_id,
+                    check.diagnosis.session_id,
+                    check.model_dump_json(include=set(CheckContext.model_fields)),
+                ),
+            )
 
     def record_turn(
         self,
@@ -118,7 +150,7 @@ class SQLiteMechanicStore:
                 messages.append(
                     StoredMessage(
                         role="agent",
-                        text="\n\n".join(content["sections"].values()),
+                        text=answer_text(content["sections"]),
                         answer=content,
                         created_at=ts,
                     )
@@ -194,17 +226,34 @@ class SQLiteMechanicStore:
 
     def get_draft(self, draft_id: str) -> StoredDraft:
         with self._database.connect() as conn:
+            self._recover_stale_sending(conn)
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                """
-                SELECT d.*, t.ticket_id FROM ticket_drafts AS d
-                LEFT JOIN tickets AS t ON t.draft_id = d.draft_id
-                WHERE d.draft_id = ?
-                """,
-                (draft_id,),
+                _DRAFT_SQL + "WHERE d.draft_id = ?", (draft_id,)
             ).fetchone()
         if row is None:
             raise NotFound("Черновик заявки не найден.")
+        return self._parse_draft(row)
+
+    def latest_draft(self, vehicle_id: str, session_id: str) -> StoredDraft | None:
+        with self._database.connect() as conn:
+            self._recover_stale_sending(conn)
+            conn.row_factory = sqlite3.Row
+            # Карточка с резервом отправки важнее более нового черновика.
+            row = conn.execute(
+                _DRAFT_SQL
+                + """
+                WHERE d.session_id = ? AND json_extract(d.payload, '$.vehicle_id') = ?
+                ORDER BY (d.state IN ('sending', 'created', 'unknown')) DESC,
+                    d.created_at DESC, d.rowid DESC
+                LIMIT 1
+                """,
+                (session_id, vehicle_id),
+            ).fetchone()
+        return self._parse_draft(row) if row is not None else None
+
+    @staticmethod
+    def _parse_draft(row: sqlite3.Row) -> StoredDraft:
         data = dict(row)
         data["payload"] = TicketRequest.model_validate_json(data["payload"])
         data["cited_evidence"] = _EVIDENCE.validate_json(data["evidence"])
@@ -266,11 +315,29 @@ class SQLiteMechanicStore:
             updated = conn.execute(
                 """
                 UPDATE ticket_drafts SET state = ?, message = ?
-                WHERE draft_id = ? AND revision = ? AND state = 'sending'
+                WHERE draft_id = ? AND revision = ?
+                  AND (state = 'sending' OR (state = 'unknown' AND ? IN ('created', 'failed')))
                 """,
-                (draft.state, draft.message, draft.draft_id, draft.revision),
+                (
+                    draft.state,
+                    draft.message,
+                    draft.draft_id,
+                    draft.revision,
+                    draft.state,
+                ),
             )
             if updated.rowcount != 1:
+                if (
+                    draft.state == "unknown"
+                    and conn.execute(
+                        """
+                    SELECT 1 FROM ticket_drafts
+                    WHERE draft_id = ? AND revision = ? AND state = 'unknown'
+                    """,
+                        (draft.draft_id, draft.revision),
+                    ).fetchone()
+                ):
+                    return
                 raise DraftConflict("Состояние отправки заявки изменилось.")
             if draft.ticket_id is not None:
                 conn.execute(
@@ -293,33 +360,37 @@ class SQLiteMechanicStore:
             )
 
     def recover_stale_sending(self) -> None:
+        with self._database.connect() as conn:
+            self._recover_stale_sending(conn)
+
+    @staticmethod
+    def _recover_stale_sending(conn: sqlite3.Connection) -> None:
         now = datetime.now(UTC)
         cutoff = (now - timedelta(minutes=2)).isoformat()
-        with self._database.connect() as conn:
-            rows = conn.execute(
-                """
-                UPDATE ticket_drafts SET state = 'unknown', message = ?
-                WHERE state = 'sending' AND sending_at < ?
-                RETURNING draft_id, revision, session_id, json_extract(payload, '$.vehicle_id')
-                """,
-                (UNKNOWN_TICKET_MESSAGE, cutoff),
-            ).fetchall()
-            for draft_id, revision, session_id, vehicle_id in rows:
-                append_audit(
-                    conn,
-                    now.isoformat(),
-                    "system",
-                    "ticket_unknown",
-                    {
-                        "draft_id": draft_id,
-                        "revision": revision,
-                        "vehicle_id": vehicle_id,
-                        "session_id": session_id,
-                        "state": "unknown",
-                        "message": UNKNOWN_TICKET_MESSAGE,
-                        "reason": "Отправка не завершилась за две минуты.",
-                    },
-                )
+        rows = conn.execute(
+            """
+            UPDATE ticket_drafts SET state = 'unknown', message = ?
+            WHERE state = 'sending' AND sending_at < ?
+            RETURNING draft_id, revision, session_id, json_extract(payload, '$.vehicle_id')
+            """,
+            (UNKNOWN_TICKET_MESSAGE, cutoff),
+        ).fetchall()
+        for draft_id, revision, session_id, vehicle_id in rows:
+            append_audit(
+                conn,
+                now.isoformat(),
+                "system",
+                "ticket_unknown",
+                {
+                    "draft_id": draft_id,
+                    "revision": revision,
+                    "vehicle_id": vehicle_id,
+                    "session_id": session_id,
+                    "state": "unknown",
+                    "message": UNKNOWN_TICKET_MESSAGE,
+                    "reason": "Отправка не завершилась за две минуты.",
+                },
+            )
 
     def list_tickets(self, vehicle_id: str | None = None) -> tuple[StoredTicket, ...]:
         sql = "SELECT ticket_id, draft_id, payload, created_by, created_at FROM tickets"

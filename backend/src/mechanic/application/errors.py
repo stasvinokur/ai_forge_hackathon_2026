@@ -33,4 +33,8 @@ class DraftConflict(ValueError):
     """Ревизия устарела или отправка заявки по проверке уже начата."""
 
 
+class InspectionConflict(ValueError):
+    """Осмотр нельзя подтвердить при неприменимом коде."""
+
+
 UNKNOWN_TICKET_MESSAGE = "Результат отправки неизвестен, проверьте в ТОиР"

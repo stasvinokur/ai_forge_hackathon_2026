@@ -88,8 +88,11 @@ def sanitize_external_text(text: str) -> SanitizedText:
 def sanitize_diagnosis[DiagnosisType: Diagnosis](
     diagnosis: DiagnosisType,
 ) -> tuple[DiagnosisType, bool]:
-    """Очищает только описание, сохраняя статус и код из ответа ML."""
+    """Очищает внешние тексты, сохраняя статус и код из ответа ML."""
     clean = sanitize_external_text(diagnosis.description)
-    if not clean.detected:
+    title = sanitize_external_text(diagnosis.anomaly_title or "")
+    if not (clean.detected or title.detected):
         return diagnosis, False
-    return diagnosis.model_copy(update={"description": clean.text}), True
+    return diagnosis.model_copy(
+        update={"description": clean.text, "anomaly_title": title.text or None}
+    ), True

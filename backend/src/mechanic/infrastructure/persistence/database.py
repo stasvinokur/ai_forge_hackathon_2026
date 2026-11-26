@@ -114,6 +114,16 @@ _MIGRATIONS = (
         WHERE d.state = 'sending'
         """,
     ),
+    (
+        """
+        CREATE TABLE diagnosis_snapshots (
+            vehicle_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            snapshot TEXT NOT NULL CHECK (json_valid(snapshot)),
+            PRIMARY KEY (vehicle_id, session_id)
+        )
+        """,
+    ),
 )
 
 

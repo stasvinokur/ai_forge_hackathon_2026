@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
 
 from pydantic import BaseModel
 
@@ -15,9 +16,10 @@ from mechanic.domain.models import (
     TicketState,
     Urgency,
     Vehicle,
+    Verdict,
     VerdictColor,
 )
-from mechanic.domain.rules.applicability import ApplicabilityMatrix
+from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
 from mechanic.domain.rules.injection import sanitize_external_text
 from mechanic.domain.rules.numbers import extract_quantities
 from mechanic.domain.rules.triage import TriageThresholds, assess_verdict
@@ -33,6 +35,42 @@ _TRANSITIONS = {
 
 class TicketPolicyError(ValueError):
     """Нельзя оформить заявку или изменить её состояние."""
+
+
+class TicketBlockReason(StrEnum):
+    CHECK_FAILED = "Сбой записи — заявка недоступна"
+    NORMAL = "Значимых отклонений нет"
+    INAPPLICABLE = (
+        "Код не соответствует конструкции двигателя — заявка недоступна "
+        "до решения главного механика"
+    )
+    INSPECTION_REQUIRED = "Подтвердите осмотр"
+
+
+def ticket_availability(
+    vehicle: Vehicle,
+    diagnosis: Diagnosis,
+    verdict: Verdict,
+    matrix: ApplicabilityMatrix,
+    *,
+    inspection_confirmed: bool,
+) -> tuple[bool, TicketBlockReason | None]:
+    if diagnosis.status == DiagnosisStatus.NORMAL:
+        return False, TicketBlockReason.NORMAL
+    if (
+        diagnosis.status == DiagnosisStatus.CHECK_FAILED
+        or verdict.color == VerdictColor.GREY
+        or diagnosis.anomaly_type is None
+    ):
+        return False, TicketBlockReason.CHECK_FAILED
+    applicability = check_applicability(
+        vehicle.engine_model, diagnosis.anomaly_type, matrix
+    )
+    if applicability is not None and not applicability.applicable:
+        return False, TicketBlockReason.INAPPLICABLE
+    if verdict.color == VerdictColor.YELLOW_PRELIMINARY and not inspection_confirmed:
+        return False, TicketBlockReason.INSPECTION_REQUIRED
+    return True, None
 
 
 class UrgencyRule(BaseModel, frozen=True):
@@ -57,21 +95,14 @@ def _eligible_code(
 ) -> str:
     if diagnosis.vehicle_id != vehicle.vehicle_id:
         raise TicketPolicyError("Проверка относится к другой машине.")
-    if diagnosis.status == DiagnosisStatus.NORMAL:
-        raise TicketPolicyError("Проверка не выявила дефект. Заявка недоступна.")
-    if diagnosis.status == DiagnosisStatus.CHECK_FAILED:
-        raise TicketPolicyError(
-            "Проверка не состоялась. Повторите запись перед оформлением заявки."
-        )
-    code = diagnosis.anomaly_type
-    if code is None:
-        raise TicketPolicyError("В проверке нет кода отклонения. Заявка недоступна.")
-
     verdict = assess_verdict(vehicle, diagnosis, matrix, thresholds)
-    if verdict.color == VerdictColor.GREY:
-        raise TicketPolicyError(verdict.reasons[0])
-    if verdict.color == VerdictColor.YELLOW_PRELIMINARY and not inspection_confirmed:
-        raise TicketPolicyError("Подтвердите, что осмотр выявил дефект.")
+    allowed, reason = ticket_availability(
+        vehicle, diagnosis, verdict, matrix, inspection_confirmed=inspection_confirmed
+    )
+    if not allowed:
+        raise TicketPolicyError(reason)
+    code = diagnosis.anomaly_type
+    assert code is not None
     return code
 
 

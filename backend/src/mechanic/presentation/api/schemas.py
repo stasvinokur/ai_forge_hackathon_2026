@@ -172,11 +172,33 @@ class Citation(BaseModel):
     chunk_id: str
 
 
+class StepCitation(Citation):
+    excerpt: NonEmptyText = Field(max_length=160)
+
+
+class CitedStep(BaseModel):
+    text: str
+    citations: tuple[StepCitation, ...]
+
+
+class CitedSteps(BaseModel):
+    steps: tuple[CitedStep, ...]
+
+
+class NormConflictRow(BaseModel):
+    value: str
+    unit: str
+    designation: str
+    pdf_page: int
+    condition: str
+
+
 class Answer(BaseModel):
     kind: Literal["direct", "diagnostic"]
-    sections: dict[str, str]
+    sections: dict[str, str | CitedSteps]
     citations: tuple[Citation, ...]
     refusal_reason: str | None
+    norms_conflict: tuple[NormConflictRow, ...] | None = None
 
 
 class ChatMessage(BaseModel):

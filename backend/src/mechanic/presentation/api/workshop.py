@@ -10,6 +10,7 @@ from sse_starlette import EventSourceResponse, JSONServerSentEvent
 from mechanic.application.ports import PageRendererPort
 from mechanic.application.use_cases.mechanic import (
     MechanicService,
+    SessionState,
     TicketConfirmation,
     TicketDraftView,
 )
@@ -46,7 +47,10 @@ _not_found: OpenAPIResponses = {
     404: {"model": AuthErrorResponse, "description": "Не найдено"}
 }
 _conflict: OpenAPIResponses = {
-    409: {"model": AuthErrorResponse, "description": "Конфликт состояния заявки"}
+    409: {
+        "model": AuthErrorResponse,
+        "description": "Действие недоступно в текущем состоянии",
+    }
 }
 _external_error: OpenAPIResponses = {
     502: {"model": AuthErrorResponse, "description": "Ошибка внешнего сервиса"}
@@ -98,6 +102,15 @@ def vehicle_history(vehicle_id: str, service: Service) -> VehicleHistoryResponse
     return VehicleHistoryResponse.from_history(service.vehicle_history(vehicle_id))
 
 
+@router.get(
+    "/vehicles/{vehicle_id}/sessions/{session_id}/state",
+    summary="Снимок состояния проверки",
+    responses=_not_found,
+)
+def session_state(vehicle_id: str, session_id: str, service: Service) -> SessionState:
+    return service.session_state(vehicle_id, session_id)
+
+
 @router.post(
     "/chat",
     summary="Чат с агентом",
@@ -107,11 +120,14 @@ def vehicle_history(vehicle_id: str, service: Service) -> VehicleHistoryResponse
             "description": "Поток событий SSE",
             "content": {"text/event-stream": {"schema": {"type": "string"}}},
         },
+        **_not_found,
     },
 )
 async def chat(
     body: ChatRequest, user: MechanicUser, service: Service
 ) -> EventSourceResponse:
+    service.validate_chat_selection(body.vehicle_id, body.session_id)
+
     async def stream() -> AsyncIterator[JSONServerSentEvent]:
         async with aclosing(
             service.ask_question(
@@ -146,7 +162,7 @@ def chat_messages(
 @router.post(
     "/inspection/confirm",
     summary="Подтвердить дефект по результатам осмотра",
-    responses=_not_found | _external_error,
+    responses=_not_found | _conflict | _external_error,
 )
 async def confirm_inspection(
     body: CheckSelection, user: MechanicUser, service: Service

@@ -10,6 +10,7 @@ from pydantic import BaseModel, JsonValue
 from mechanic.application.errors import ExternalServiceError
 from mechanic.application.records import (
     AuditEntry,
+    CheckContext,
     StoredDraft,
     StoredMessage,
     StoredTicket,
@@ -83,6 +84,10 @@ class AuditLog(Protocol):
 
 
 class MechanicStore(Protocol):
+    def get_check(self, vehicle_id: str, session_id: str) -> CheckContext | None: ...
+
+    def save_check(self, check: CheckContext) -> None: ...
+
     def record_turn(
         self,
         login: str,
@@ -111,6 +116,8 @@ class MechanicStore(Protocol):
     ) -> StoredDraft: ...
 
     def get_draft(self, draft_id: str) -> StoredDraft: ...
+
+    def latest_draft(self, vehicle_id: str, session_id: str) -> StoredDraft | None: ...
 
     def revise_draft(self, draft: StoredDraft, *, login: str) -> StoredDraft: ...
 
@@ -190,6 +197,10 @@ class LLMRequestError(ExternalServiceError):
 
     usage: LLMUsage | None = None
     error_detail: str | None = None
+
+
+class LLMUnavailableError(LLMRequestError):
+    """Модель недоступна, ход можно завершить без неё."""
 
 
 class LLMPort(Protocol):

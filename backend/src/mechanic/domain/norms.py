@@ -34,3 +34,4 @@ class Norm(BaseModel, extra="forbid", frozen=True):
     ref: ManualPage
     quote: NonEmptyText
     fault_codes: frozenset[AnomalyCode] = frozenset()
+    compare_across_conditions: bool = False

@@ -1,10 +1,38 @@
 """Записи хранилища истории, черновиков и журнала."""
 
+from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue
 
-from mechanic.domain.models import Evidence, TicketDraft, TicketRequest, Urgency
+from mechanic.domain.models import (
+    Diagnosis,
+    Evidence,
+    TicketDraft,
+    TicketRequest,
+    Urgency,
+    Verdict,
+)
+
+
+def answer_text(sections: Mapping[str, JsonValue]) -> str:
+    blocks = []
+    for value in sections.values():
+        if isinstance(value, str):
+            blocks.append(value)
+        elif isinstance(value, dict) and isinstance(steps := value.get("steps"), list):
+            blocks.extend(
+                step["text"]
+                for step in steps
+                if isinstance(step, dict) and isinstance(step.get("text"), str)
+            )
+    return "\n\n".join(blocks)
+
+
+class CheckContext(BaseModel, frozen=True):
+    diagnosis: Diagnosis
+    verdict: Verdict
+    injection_detected: bool
 
 
 class StoredDraft(TicketDraft, frozen=True):

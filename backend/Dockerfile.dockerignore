@@ -1,0 +1,12 @@
+**
+!backend/
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/src/
+!backend/src/**
+!scripts/
+!scripts/fetch_manuals.py
+!deploy/
+!deploy/backend-entrypoint.sh
+**/.env*
+**/__pycache__/
