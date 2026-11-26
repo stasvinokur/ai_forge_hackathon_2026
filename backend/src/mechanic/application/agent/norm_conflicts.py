@@ -1,15 +1,15 @@
-"""Сопоставление нормативов по параметру и условиям измерения."""
+"""Сопоставление нормативов и условий выполнения процедур."""
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from decimal import Decimal
 from typing import NamedTuple
 
 from pydantic import JsonValue
 
 from mechanic.domain.models import Evidence
-from mechanic.domain.norms import Norm, NormRange
+from mechanic.domain.norms import Norm, NormRange, ProcedureCondition
 from mechanic.domain.rules.injection import sanitize_external_text
 from mechanic.domain.rules.numbers import extract_quantities
 from mechanic.domain.rules.verifier import source_quantities
@@ -41,6 +41,38 @@ _MAIN_BEARING = re.compile(
     rf"\b(?:{_BEARING_CAP}|коренн\w*\s+(?:опор\w*|подшипник\w*))\b", re.IGNORECASE
 )
 _TIE = re.compile(r"\b(?:стяжн\w*|горизонтальн\w*)\b", re.IGNORECASE)
+_VALVE_TIMING = re.compile(
+    r"\b(?:когда|через\s+сколько|после\s+(?:его\s+)?(?:остановк\w*|глушени\w*|выключени\w*)|"
+    r"заглуш(?:ил[аи]?|ить|ен[аоы]?|у)|"
+    r"(?:холодн\w*|горяч\w*|прогрет\w*|остывш\w*)(?:\s+(?:двигател\w*|мотор\w*))?|"
+    r"при\s+как\w*\s+(?:услови\w*|температур\w*)|"
+    r"сколько\s+(?:ждать|выждать|минут\w*))\b",
+    re.IGNORECASE,
+)
+_VALVE_CLEARANCE = re.compile(
+    r"\b(?:теплов\w*\s+зазор\w*|зазор\w*\s+(?:в\s+приводе\s+)?клапан\w*|"
+    r"клапанн\w*\s+механизм\w*)\b",
+    re.IGNORECASE,
+)
+_ADJUST_VALVES = re.compile(
+    r"\b(?:(?:от|под)?регулир\w*|выстав\w*)\s+"
+    r"(?:(?:впускн\w*|выпускн\w*|все|эти|и)\s+){0,3}клапан(?:ы|ов|ами)\b|"
+    r"\bклапан(?:ы|ов|ами)\s+(?:\w+\s+){0,2}(?:(?:от|под)?регулир\w*|выстав\w*)\b",
+    re.IGNORECASE,
+)
+_ADJUSTMENT = re.compile(
+    r"\b(?:(?:от|под)?регулир\w*|выстав\w*|проверк\w*|провер(?:ить|ять))\b",
+    re.IGNORECASE,
+)
+
+
+def requested_procedure_parameter(question: str) -> str | None:
+    clearance_procedure = (
+        _VALVE_CLEARANCE.search(question) and _ADJUSTMENT.search(question)
+    ) or _ADJUST_VALVES.search(question)
+    if clearance_procedure and _VALVE_TIMING.search(question):
+        return "условия регулировки тепловых зазоров клапанов"
+    return None
 
 
 def requested_bearing_parameter(question: str) -> str | None:
@@ -106,9 +138,44 @@ class SourcedNorm(NamedTuple):
         )
 
 
+class SourcedCondition(NamedTuple):
+    condition: ProcedureCondition
+    source: Evidence
+
+    def as_row(self) -> dict[str, JsonValue]:
+        return {
+            "value": self.condition.value,
+            "unit": "",
+            "designation": self.source.designation,
+            "pdf_page": self.condition.ref.page,
+            "condition": self.condition.conditions,
+        }
+
+
+def procedure_conflict(
+    conditions: Sequence[ProcedureCondition], sources: Sequence[Evidence]
+) -> tuple[SourcedCondition, ...]:
+    entries = []
+    for condition in conditions:
+        source = next(
+            (
+                item
+                for item in sources
+                if item.doc_id == condition.ref.doc_id
+                and item.pdf_pages == (condition.ref.page,)
+                and matching_quote(item, condition.value)
+            ),
+            None,
+        )
+        if source is None:
+            return ()
+        entries.append(SourcedCondition(condition, source))
+    return tuple(entries) if len({entry.condition.value for entry in entries}) > 1 else ()
+
+
 def sourced_norms(
     norms: Iterable[Norm], evidence: Iterable[Evidence]
-) -> Iterable[SourcedNorm]:
+) -> Iterator[SourcedNorm]:
     by_page: dict[tuple[str, int], list[Evidence]] = defaultdict(list)
     for item in evidence:
         for page in item.pdf_pages:
@@ -149,19 +216,25 @@ def norm_conflicts(
     )
 
 
-def conflict_text(entries: tuple[SourcedNorm, ...]) -> str:
+def conflict_text(entries: tuple[SourcedNorm, ...] | tuple[SourcedCondition, ...]) -> str:
+    first = entries[0]
+    if isinstance(first, SourcedCondition):
+        prefix = "РЭ и РК расходятся в условиях регулировки тепловых зазоров клапанов после остановки двигателя."
+        suffix = (
+            "Уточните применимое условие у специалиста или производителя для вашей модификации ДВС. "
+            "До уточнения рекомендуем регулировать зазоры на холодном двигателе. "
+            "Указанное в РК время ожидания само по себе не подтверждает, что двигатель остыл."
+        )
+    else:
+        prefix = f"В руководствах расходятся значения параметра «{first.norm.parameter}»."
+        suffix = "Перед работой согласуйте с главным механиком, какой раздел применим к вашей операции."
     rows = [
         "| Значение | Документ | Страница PDF | Условие |",
         "| --- | --- | --- | --- |",
         *(
-            f"| {entry.value} {entry.norm.unit} | {entry.source.designation} | "
-            f"{entry.norm.ref.page} | {entry.condition} |"
-            for entry in entries
+            f"| {row['value']}{' ' + str(row['unit']) if row['unit'] else ''} | "
+            f"{row['designation']} | {row['pdf_page']} | {row['condition']} |"
+            for row in (entry.as_row() for entry in entries)
         ),
     ]
-    parameter = entries[0].norm.parameter
-    return (
-        f"В руководствах расходятся значения параметра «{parameter}».\n\n"
-        + "\n".join(rows)
-        + "\n\nПеред работой согласуйте с главным механиком, какой раздел применим к вашей операции."
-    )
+    return f"{prefix}\n\n" + "\n".join(rows) + f"\n\n{suffix}"

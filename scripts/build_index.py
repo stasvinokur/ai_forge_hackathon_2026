@@ -13,7 +13,7 @@ import httpx
 import numpy as np
 import yaml
 from fetch_manuals import OUTPUT_DIR as MANUALS_DIR
-from fetch_manuals import ROOT, load_manuals
+from fetch_manuals import load_manuals
 
 from mechanic.infrastructure.rag.chunking import ChunkRecord, chunk_pages
 from mechanic.infrastructure.rag.corpus import read_chunks
@@ -21,21 +21,19 @@ from mechanic.infrastructure.rag.embeddings import (
     EMBEDDING_IDS_FILE,
     EMBEDDINGS_FILE,
     EmbeddingError,
-    EmbeddingSettings,
     OllamaEmbeddings,
     chunk_text_digest,
 )
 from mechanic.infrastructure.rag.page_cleanup import PageRecord
 from mechanic.infrastructure.rag.pdf_pages import extract_pdf_pages
+from mechanic.infrastructure.settings import EnvironmentSettings, Settings
 
-PAGES_INDEX = ROOT / "data" / "index" / "pages.jsonl"
-CHUNKS_INDEX = PAGES_INDEX.with_name("chunks.jsonl")
 EMBED_BATCH_SIZE = 16
 
 
-def read_pages(doc_ids: Iterable[str]) -> dict[str, list[PageRecord]]:
+def read_pages(path: Path, doc_ids: Iterable[str]) -> dict[str, list[PageRecord]]:
     pages: dict[str, list[PageRecord]] = {doc_id: [] for doc_id in doc_ids}
-    with PAGES_INDEX.open(encoding="utf-8") as file:
+    with path.open(encoding="utf-8") as file:
         for line_number, line in enumerate(file, start=1):
             try:
                 page: PageRecord = json.loads(line)
@@ -53,10 +51,10 @@ def read_pages(doc_ids: Iterable[str]) -> dict[str, list[PageRecord]]:
     return pages
 
 
-async def build_embeddings() -> None:
+async def build_embeddings(settings: Settings) -> None:
     started = perf_counter()
-    chunks = read_chunks(CHUNKS_INDEX)
-    settings = EmbeddingSettings()
+    index = settings.index_dir
+    chunks = read_chunks(index / "chunks.jsonl")
     batches = []
     async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
         embedder = OllamaEmbeddings(
@@ -68,7 +66,6 @@ async def build_embeddings() -> None:
             batches.append(vectors.astype(np.float16))
             print(f"Эмбеддинги: {offset + len(batch)}/{len(chunks)}", flush=True)
 
-    index = CHUNKS_INDEX.parent
     with TemporaryDirectory(dir=index) as directory:
         candidate = Path(directory)
         vector_path = candidate / EMBEDDINGS_FILE
@@ -93,7 +90,7 @@ async def build_embeddings() -> None:
 def main() -> int:
     if sys.argv[1:] == ["embeddings"]:
         try:
-            asyncio.run(build_embeddings())
+            asyncio.run(build_embeddings(EnvironmentSettings()))
         except (EmbeddingError, ValueError) as error:
             reason = str(error)
         except OSError:
@@ -111,14 +108,18 @@ def main() -> int:
         return 2
 
     build_pages = sys.argv[1] == "pages"
-    index = PAGES_INDEX if build_pages else CHUNKS_INDEX
+    index_dir = EnvironmentSettings().index_dir
+    pages_path = index_dir / "pages.jsonl"
+    index = pages_path if build_pages else index_dir / "chunks.jsonl"
     unit = "стр." if build_pages else "чанков"
     context = "подготовка индекса"
     total = 0
     try:
         manuals = load_manuals()
         pages = (
-            {} if build_pages else read_pages(manual["doc_id"] for manual in manuals)
+            {}
+            if build_pages
+            else read_pages(pages_path, (manual["doc_id"] for manual in manuals))
         )
         index.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=index.parent) as directory:
@@ -164,7 +165,7 @@ def main() -> int:
     except ValueError as error:
         reason = str(error)
     else:
-        print(f"Всего {total} {unit} в {index.relative_to(ROOT)}")
+        print(f"Всего {total} {unit} в {index}")
         return 0
 
     print(f"Ошибка ({context}): {reason}", file=sys.stderr)

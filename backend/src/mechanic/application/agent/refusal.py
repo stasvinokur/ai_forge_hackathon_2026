@@ -7,7 +7,12 @@ from typing import Literal
 
 from mechanic.application.knowledge import FaultTerms
 from mechanic.domain.models import Evidence, ManualPage
-from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
+from mechanic.domain.rules.applicability import (
+    INAPPLICABLE_TICKET,
+    ApplicabilityMatrix,
+    check_applicability,
+    inapplicable_code_message,
+)
 from mechanic.domain.rules.numbers import extract_quantities
 
 FAULT_CODE = re.compile(r"(?<!\w)F(?:0[1-9]|1[0-4])(?!\w)", re.IGNORECASE)
@@ -224,7 +229,7 @@ class RefusalPolicy:
             return None
         return Refusal(
             "inapplicable",
-            f"{applicability.reason} Проверьте карточку машины и комплектацию. Осмотрите узел по симптомам.",
+            f"{inapplicable_code_message(engine, code)} {INAPPLICABLE_TICKET}.",
             applicability.ref,
         )
 

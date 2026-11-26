@@ -11,8 +11,9 @@ import httpx
 import yaml
 
 from mechanic.domain.models import Evidence
+from mechanic.infrastructure.settings import EnvironmentSettings
 
-from .embeddings import EmbeddingIndexError, EmbeddingSettings, OllamaEmbeddings
+from .embeddings import EmbeddingIndexError, OllamaEmbeddings
 from .hybrid import HybridSearch
 
 _ROOT = Path(__file__).resolve().parents[5]
@@ -27,13 +28,13 @@ class _SearchParser(argparse.ArgumentParser):
 
 
 async def _search(query: str, engine: str) -> list[Evidence]:
-    settings = EmbeddingSettings()
+    settings = EnvironmentSettings()
     async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
         embedder = OllamaEmbeddings(
             client, settings.embed_base_url, settings.embed_model
         )
         search = HybridSearch(
-            _ROOT / "data/index", _ROOT / "config/manuals.yaml", embedder
+            settings.index_dir, _ROOT / "config/manuals.yaml", embedder
         )
         return await search.search(query, engine)
 

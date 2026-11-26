@@ -8,20 +8,11 @@ from pathlib import Path
 import httpx
 import numpy as np
 from numpy.typing import NDArray
-from pydantic_settings import SettingsConfigDict
-
-from mechanic.infrastructure.settings import Settings
 
 from .chunking import ChunkRecord
 
 EMBEDDINGS_FILE = "embeddings.f16.npy"
 EMBEDDING_IDS_FILE = "embedding_ids.json"
-
-
-class EmbeddingSettings(Settings):
-    """Настройки локальных команд без загрузки файла с секретами."""
-
-    model_config = SettingsConfigDict(env_file=None)
 
 
 class EmbeddingError(Exception):

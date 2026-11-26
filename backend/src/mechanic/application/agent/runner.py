@@ -2,7 +2,14 @@
 
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from uuid import uuid4
@@ -49,7 +56,7 @@ from mechanic.domain.models import (
     Vehicle,
     VerdictColor,
 )
-from mechanic.domain.norms import Norm
+from mechanic.domain.norms import Norm, ProcedureCondition
 from mechanic.domain.parts import PartsKits
 from mechanic.domain.prices import normalize_designation
 from mechanic.domain.rules.answer_status import AnswerStatus, resolve_answer_status
@@ -60,8 +67,9 @@ from mechanic.domain.rules.privacy import mask_sensitive_text
 from mechanic.domain.rules.ticket_policy import (
     TicketBlockReason,
     TicketPolicyError,
-    UrgencyRule,
+    UrgencyPolicy,
     build_ticket_request,
+    missing_instruction_message,
     supported_spare_parts,
     ticket_availability,
 )
@@ -74,19 +82,31 @@ from .answer_sections import (
     CheckedSections,
     check_sections,
     operation_excerpts,
+    verdict_observation,
     with_check_norms,
 )
 from .events import AgentEvent, VerdictSnapshot, evidence_citations
 from .norm_conflicts import (
+    SourcedCondition,
     SourcedNorm,
     conflict_text,
     matching_quote,
     norm_conflicts,
+    procedure_conflict,
     requested_bearing_parameter,
+    requested_procedure_parameter,
     source_quote,
     sourced_norms,
 )
-from .operation import asks_about_operation, operation_rules, with_source_mode
+from .operation import (
+    RELEASE_RECOMMENDATION,
+    asks_about_operation,
+    operation_rules,
+    split_statements,
+    unsupported_release_prohibition,
+    with_source_mode,
+)
+from .procedures import Prescription, ProcedureActions
 from .prompts import SYSTEM_PROMPT
 from .refusal import (
     FAULT_CODE,
@@ -216,9 +236,10 @@ class Agent:
         manuals_by_engine: Mapping[str, frozenset[str]],
         applicability: ApplicabilityMatrix,
         fault_terms: Mapping[str, FaultTerms],
+        procedure_actions: ProcedureActions,
         thresholds: TriageThresholds,
-        urgency_rules: Mapping[str, UrgencyRule],
-        norms: Sequence[Norm] = (),
+        urgency_rules: UrgencyPolicy,
+        norms: Sequence[Norm | ProcedureCondition] = (),
         parts_kits: PartsKits | None = None,
         refusal_policy: RefusalPolicy | None = None,
         parts_search: PartsSearchPort | None = None,
@@ -232,9 +253,13 @@ class Agent:
         self._manuals_by_engine = manuals_by_engine
         self._applicability = applicability
         self._fault_terms = fault_terms
+        self._procedure_actions = procedure_actions
         self._thresholds = thresholds
         self._urgency_rules = urgency_rules
-        self._norms = tuple(norms)
+        self._norms = tuple(norm for norm in norms if isinstance(norm, Norm))
+        self._procedure_conditions = tuple(
+            norm for norm in norms if isinstance(norm, ProcedureCondition)
+        )
         self._parts_kits = parts_kits or {}
         self._refusal_policy = refusal_policy or RefusalPolicy()
         self._parts_search = parts_search
@@ -348,11 +373,6 @@ class Agent:
                 yield self._refusal_answer(turn, INSUFFICIENT_DATA)
             return
         if refusal is not None:
-            if turn.draft_requested and refusal.reason == "inapplicable":
-                refusal = replace(
-                    refusal,
-                    message=f"{refusal.message} {TicketBlockReason.INAPPLICABLE}.",
-                )
             yield self._refusal_answer(turn, refusal)
             return
 
@@ -376,7 +396,8 @@ class Agent:
                 return
 
         if not (turn.diagnostic or turn.operational) and (
-            conflict := self._bearing_conflict(turn, question)
+            conflict := self._procedure_conflict(turn, question)
+            or self._bearing_conflict(turn, question)
         ):
             yield conflict
             return
@@ -545,6 +566,10 @@ class Agent:
                     yield self._outcome_answer(turn, outcome.answer)
                     return
                 messages.append(_tool_message(call, outcome.data))
+        if turn.draft_requested and turn.check is not None and turn.draft is None:
+            async for event in self._fallback(turn, question, simplified=False):
+                yield event
+            return
         yield AgentEvent(
             "error",
             {"message": "Не удалось получить итоговый ответ. Повторите вопрос."},
@@ -679,7 +704,7 @@ class Agent:
                 FinalAnswerArgs(
                     kind="diagnostic",
                     sections=AnswerSections(
-                        observations=" ".join(verdict.reasons), limitations=block_reason
+                        observations=verdict_observation(verdict), limitations=block_reason
                     ),
                     evidence_ids=(),
                 )
@@ -706,11 +731,7 @@ class Agent:
             if refusal is None:
                 data["norms"] = self._norms_for_prompt(turn, diagnosis.anomaly_type)
             elif turn.diagnostic:
-                answer = (
-                    replace(refusal, message=f"{refusal.message} {block_reason}.")
-                    if block_reason
-                    else refusal
-                )
+                answer = refusal
         return _ToolResult(data, events, answer)
 
     def _ticket_availability(
@@ -802,6 +823,26 @@ class Agent:
         if not conflicts:
             return None
         return _with_conflicts(_direct_answer(conflict_text(conflicts[0])), conflicts)
+
+    def _procedure_conflict(self, turn: _Turn, question: str) -> AgentEvent | None:
+        parameter = requested_procedure_parameter(question)
+        if parameter is None:
+            return None
+        engine = turn.context.engine
+        conditions = [
+            item for item in self._procedure_conditions if item.parameter == parameter
+        ]
+        refs = dict.fromkeys((item.ref.doc_id, item.ref.page) for item in conditions)
+        if not all(doc_id in self._manuals_by_engine[engine] for doc_id, _ in refs):
+            return None
+        sources = [
+            item
+            for doc_id, pdf_page in refs
+            for item in self._page_evidence(engine, doc_id, pdf_page)
+        ]
+        if conflict := procedure_conflict(conditions, sources):
+            return _with_conflicts(_direct_answer(conflict_text(conflict)), (conflict,))
+        return None
 
     def _operation_answer(self, turn: _Turn, question: str) -> AgentEvent:
         context = turn.context
@@ -932,7 +973,20 @@ class Agent:
             raise _ToolRejected("Сначала получите результат выбранной проверки.")
         if turn.draft is not None:
             return _ToolResult({"draft_id": turn.draft.draft_id})
-        text = "\n".join((args.conclusion, *args.operations))
+        cited = verify_answer(
+            "", cited_chunk_ids=args.evidence_ids, evidence=turn.evidence.values()
+        ).cited_evidence
+        conclusion = args.conclusion
+        if unsupported_release_prohibition(conclusion, cited):
+            conclusion = (
+                " ".join(
+                    statement
+                    for statement in split_statements(conclusion)
+                    if not unsupported_release_prohibition(statement, cited)
+                )
+                or RELEASE_RECOMMENDATION
+            )
+        text = "\n".join((conclusion, *args.operations))
         if refusal := self._numeric_engine_refusal(turn, text):
             raise _ToolRejected(refusal.message)
         verification = verify_answer(
@@ -944,7 +998,15 @@ class Agent:
             raise _ToolRejected(
                 "Проверьте ссылки и величины в черновике по руководству."
             )
-        kit = self._parts_kits.get((turn.context.engine, turn.diagnosis.anomaly_type or ""), ())
+        code = turn.diagnosis.anomaly_type or ""
+        self.validate_ticket_text(
+            turn.context.engine,
+            code,
+            conclusion,
+            args.operations,
+            verification.cited_evidence,
+        )
+        kit = self._parts_kits.get((turn.context.engine, code), ())
         spare_parts = supported_spare_parts(
             args.spare_parts, verification.cited_evidence, kit=kit
         )
@@ -955,7 +1017,7 @@ class Agent:
             thresholds=self._thresholds,
             urgency_rules=self._urgency_rules,
             cited_evidence=verification.cited_evidence,
-            conclusion=args.conclusion,
+            conclusion=conclusion,
             operations=args.operations,
             spare_parts=spare_parts,
             kit=kit,
@@ -985,6 +1047,67 @@ class Agent:
             ),
         )
 
+    def _ticket_prescriptions(
+        self, engine: str, code: str, evidence: Iterable[Evidence]
+    ) -> tuple[Prescription, ...]:
+        terms = self._fault_terms.get(code)
+        if terms is None:
+            return ()
+        return self._procedure_actions.prescriptions(
+            evidence,
+            (*terms.common, *terms.by_engine.get(engine, ())),
+        )
+
+    def validate_ticket_text(
+        self,
+        engine: str,
+        code: str,
+        conclusion: str,
+        operations: Sequence[str],
+        evidence: tuple[Evidence, ...],
+    ) -> None:
+        allowed_docs = self._manuals_by_engine.get(engine, frozenset())
+        evidence = tuple(
+            item
+            for item in evidence
+            if item.doc_id in allowed_docs and engine in item.engines
+        )
+        if any(
+            unsupported_release_prohibition(text, evidence)
+            for text in (conclusion, *operations)
+        ):
+            raise TicketPolicyError(
+                "Для ограничения выпуска нужно правило с условием и страницей руководства."
+            )
+        prescriptions = self._ticket_prescriptions(engine, code, evidence)
+        if not prescriptions:
+            raise TicketPolicyError(missing_instruction_message(engine, code))
+        for operation in operations:
+            if not self._procedure_actions.supports(operation, prescriptions):
+                raise TicketPolicyError(
+                    f"В руководстве нет подтверждения для работы «{operation}». "
+                    "Укажите действие по этому узлу из процитированной процедуры."
+                )
+
+    def _fallback_draft(
+        self, turn: _Turn, code: str, prescription: Prescription
+    ) -> _ToolResult:
+        work = " ".join(prescription.text.split())
+        if code == "F02" and self._procedure_actions.supports(
+            "Проверить давление масла на прогретом двигателе.", (prescription,)
+        ):
+            work = "Проверить давление масла на прогретом двигателе."
+        if len(work) > SIMPLIFIED_STEP_LIMIT:
+            raise _ToolRejected("Для черновика нужна краткая операция из руководства.")
+        return self._draft(
+            turn,
+            DraftTicketArgs(
+                conclusion=f"По проверке выявлено отклонение {code}. Требуется осмотр узла.",
+                operations=(work,),
+                evidence_ids=(prescription.source.chunk_id,),
+            ),
+        )
+
     def _draft_parts(
         self, engine: str, request: TicketRequest, evidence: tuple[Evidence, ...]
     ) -> tuple[DraftParts, tuple[Evidence, ...]]:
@@ -994,7 +1117,9 @@ class Agent:
         )
         if applicability is None or not applicability.applicable:
             return parts, evidence
-        by_designation = {normalize_designation(part.designation): part for part in parts.items}
+        by_designation = {
+            normalize_designation(part.designation): part for part in parts.items
+        }
         by_chunk = {item.chunk_id: item for item in evidence}
         for part in self._parts_kits.get((engine, request.anomaly_type), ()):
             chunk = next(
@@ -1029,7 +1154,9 @@ class Agent:
             tuple(by_chunk.values()),
         )
 
-    async def _fallback(self, turn: _Turn, question: str) -> AsyncIterator[AgentEvent]:
+    async def _fallback(
+        self, turn: _Turn, question: str, *, simplified: bool = True
+    ) -> AsyncIterator[AgentEvent]:
         context = turn.context
         if turn.operational and not turn.draft_requested:
             yield _with_simplified_notice(self._operation_answer(turn, question))
@@ -1066,7 +1193,11 @@ class Agent:
         terms = self._fault_terms.get(code) if code else None
         excerpts: tuple[tuple[Evidence, str], ...] = ()
         norms: tuple[SourcedNorm, ...] = ()
+        prescriptions: tuple[Prescription, ...] = ()
         engine = context.engine
+        allowed, reason = self._ticket_availability(turn, check)
+        pending = turn.draft_requested and turn.draft is None
+        prepare_draft = pending and allowed
         if code and terms:
             nodes = (*terms.common, *terms.by_engine.get(engine, ()))
             norms = tuple(
@@ -1074,12 +1205,18 @@ class Agent:
                     self._applicable_norms(engine, code), turn.evidence.values()
                 )
             )
-            if not norms:
-                yield AgentEvent("tool_started", {"tool": "search_manual"})
-                fragments = await self._find(turn, " ".join(nodes), k=5)
-                excerpts = operation_excerpts(fragments, nodes=nodes)
-                if not excerpts:
-                    turn.low_relevance = True
+            if prepare_draft or not norms:
+                prescriptions = self._ticket_prescriptions(
+                    engine, code, turn.evidence.values()
+                )
+                if not prescriptions:
+                    yield AgentEvent("tool_started", {"tool": "search_manual"})
+                    fragments = await self._find(turn, " ".join(nodes), k=5)
+                    prescriptions = self._ticket_prescriptions(engine, code, fragments)
+                if not norms:
+                    excerpts = _prescription_excerpts(prescriptions)
+                    if not excerpts:
+                        turn.low_relevance = True
 
         evidence = {
             item.chunk_id: item
@@ -1089,44 +1226,30 @@ class Agent:
             )
         }
 
-        allowed, reason = self._ticket_availability(turn, check)
-        if (
-            turn.draft_requested
-            and turn.draft is None
-            and terms
-            and evidence
-            and allowed
-        ):
-            node = "система смазки" if code == "F02" else terms.common[0]
-            try:
-                draft = self._draft(
-                    turn,
-                    DraftTicketArgs(
-                        conclusion=f"По проверке выявлено отклонение {code}. Требуется осмотр узла.",
-                        operations=(f"Осмотр/дефектовка узла «{node}».",),
-                        evidence_ids=(next(iter(evidence)),),
-                    ),
-                )
-            except (_ToolRejected, TicketPolicyError) as error:
-                draft_message = str(error)
-            else:
+        draft_message = reason if pending else None
+        if code and prepare_draft:
+            for prescription in prescriptions:
+                try:
+                    draft = self._fallback_draft(turn, code, prescription)
+                except (_ToolRejected, TicketPolicyError) as error:
+                    draft_message = str(error)
+                    continue
                 yield AgentEvent("tool_started", {"tool": "draft_ticket"})
                 for event in draft.events:
                     yield event
                 draft_message = None
-        elif turn.draft_requested and turn.draft is None:
-            draft_message = (
-                reason or "Для черновика нужен применимый раздел руководства."
-            )
-        else:
-            draft_message = None
+                break
 
         checks = [
             "\n".join(f"> {line}" for line in quote.splitlines())
             for _, quote in excerpts
         ]
+        refusal = None
+        if code and prepare_draft and not prescriptions:
+            draft_message = missing_instruction_message(engine, code)
+            refusal = Refusal("insufficient_data", draft_message)
         sections = AnswerSections(
-            observations=" ".join(check.verdict.reasons),
+            observations=verdict_observation(check.verdict),
             checks="\n\n".join(checks) or None,
             limitations=draft_message or (None if evidence else LOW_RELEVANCE.message),
         )
@@ -1145,7 +1268,8 @@ class Agent:
                 and len(str(step["text"])) <= SIMPLIFIED_STEP_LIMIT
             ]
             result["steps"] = bounded_steps[:SIMPLIFIED_STEP_COUNT]
-        yield _with_simplified_notice(_answer_event(answer, checked=checked))
+        event = _answer_event(answer, checked=checked, refusal=refusal)
+        yield _with_simplified_notice(event) if simplified else event
 
     async def _fallback_reference(
         self, turn: _Turn, question: str
@@ -1171,7 +1295,7 @@ class Agent:
         node_terms = (*terms.common, *terms.by_engine.get(engine, ()))
         query = " ".join((question, code, *dict.fromkeys(node_terms)))
         fragments = await self._find(turn, query, k=5)
-        excerpts = operation_excerpts(fragments, question=question, nodes=node_terms)
+        excerpts = _prescription_excerpts(self._ticket_prescriptions(engine, code, fragments))
         return (
             excerpts
             if self._refusal_policy.accepts_search([item for item, _ in excerpts])
@@ -1186,6 +1310,15 @@ class Agent:
         answer: FinalAnswerArgs,
         final_tool: LLMTool,
     ) -> AsyncIterator[AgentEvent]:
+        if (
+            turn.draft_requested
+            and turn.draft is None
+            and turn.check is not None
+            and self._ticket_availability(turn, turn.check)[0]
+        ):
+            async for event in self._fallback(turn, turn.question, simplified=False):
+                yield event
+            return
         refusal = INSUFFICIENT_DATA
         if turn.operational:
             refusal = OPERATION_DATA_MISSING
@@ -1207,7 +1340,12 @@ class Agent:
         ):
             yield self._refusal_answer(turn, foreign)
             return
-        verification = check_sections(answer, turn.evidence.values())
+        verdict = (
+            turn.check.verdict
+            if turn.check is not None and answer.kind == "diagnostic"
+            else None
+        )
+        verification = check_sections(answer, turn.evidence.values(), verdict=verdict)
         if not verification.ok:
             correction = {
                 "error": "Исправь ответ. Оставь только сведения, нужные для вопроса. "
@@ -1252,7 +1390,9 @@ class Agent:
                                 else self._refusal_answer(turn, OPERATION_DATA_MISSING)
                             )
                             return
-                        verification = check_sections(answer, turn.evidence.values())
+                        verification = check_sections(
+                            answer, turn.evidence.values(), verdict=verdict
+                        )
             except LLMUnavailableError:
                 raise
             except ExternalServiceError, _ToolRejected:
@@ -1272,12 +1412,20 @@ class Agent:
             and answer.kind == "direct"
             and not answer.evidence_ids
         )
-        if answer.refusal_reason is not None or (
-            not verification.sections
-            or (not verification.evidence and not history_answer)
-        ):
+        if answer.refusal_reason is not None or not verification.sections:
             yield self._refusal_answer(turn, refusal)
             return
+        if not verification.evidence and not history_answer:
+            if not verification.release_replaced:
+                yield self._refusal_answer(turn, refusal)
+                return
+            sections: dict[str, JsonValue] = {"answer": RELEASE_RECOMMENDATION}
+            if verdict is not None:
+                sections = {
+                    "observations": verdict_observation(verdict),
+                    "limitations": RELEASE_RECOMMENDATION,
+                }
+            verification = verification._replace(sections=sections)
         event = _answer_event(answer, checked=verification)
         if not turn.diagnostic:
             parameter = requested_bearing_parameter(turn.question)
@@ -1313,6 +1461,17 @@ class Agent:
             if isinstance(answer, Refusal)
             else answer
         )
+
+
+def _prescription_excerpts(
+    prescriptions: Sequence[Prescription],
+) -> tuple[tuple[Evidence, str], ...]:
+    return tuple(
+        (item.source, item.text)
+        for item in prescriptions
+        if len(item.text) <= SIMPLIFIED_STEP_LIMIT
+        and not unsupported_release_prohibition(item.text, (item.source,))
+    )[:SIMPLIFIED_STEP_COUNT]
 
 
 def _requests_draft(question: str) -> bool:
@@ -1478,7 +1637,7 @@ def _with_simplified_notice(event: AgentEvent) -> AgentEvent:
 
 
 def _with_conflicts(
-    event: AgentEvent, conflicts: Sequence[tuple[SourcedNorm, ...]]
+    event: AgentEvent, conflicts: Sequence[tuple[SourcedNorm | SourcedCondition, ...]]
 ) -> AgentEvent:
     rows = [entry for entries in conflicts for entry in entries]
     citations = event.data["citations"]

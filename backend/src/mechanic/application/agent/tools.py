@@ -39,7 +39,7 @@ class SearchPartsArgs(ToolArgs):
 class DraftTicketArgs(ToolArgs):
     conclusion: NonEmptyText
     operations: Annotated[tuple[NonEmptyText, ...], Field(min_length=1)]
-    evidence_ids: Annotated[tuple[NonEmptyText, ...], Field(min_length=1)]
+    evidence_ids: tuple[NonEmptyText, ...]
     spare_parts: tuple[NonEmptyText, ...] = ()
 
 

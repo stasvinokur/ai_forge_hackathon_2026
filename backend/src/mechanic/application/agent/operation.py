@@ -4,6 +4,7 @@ import re
 from typing import NamedTuple
 
 from mechanic.domain.models import Diagnosis, DiagnosisStatus, Evidence
+from mechanic.domain.rules.injection import sanitize_external_text
 
 _TOWING = re.compile(
     r"\b(?:(?:от|при|пере|про)?буксир\w*|на\s+(?:тросе|(?:ж[её]сткой|гибкой)\s+сцепке)|эвакуатор\w*)\b",
@@ -12,7 +13,7 @@ _TOWING = re.compile(
 _DRIVING = re.compile(
     r"\b(?:своим\s+ходом|перегна\w*|перегон\w*|доеха\w*|дотян\w*|"
     r"продолж\w*\s+(?:ехать|движение)|"
-    r"(?:выпусти\w*|выпуска\w*|вывести)\s+(?:машин\w*\s+)?на\s+(?:линию|маршрут|рейс))\b",
+    r"(?:выпуст\w*|выпуск\w*|вывести)\s+(?:машин\w*\s+)?(?:на\s+(?:линию|маршрут|рейс)|в\s+рейс))\b",
     re.IGNORECASE,
 )
 _OVERHEATING = re.compile(r"\bперегрев\w*\b", re.IGNORECASE)
@@ -31,6 +32,61 @@ _OPERATION_SECTION = re.compile(
 _REPAIR_SECTION = re.compile(
     r"\b(?:ремонт\w*|сборк\w*|разборк\w*|дефектов\w*)", re.IGNORECASE
 )
+_PROHIBITION = (
+    r"(?:запрещ\w*|запрет(?:ить|ите|или)|нельзя|недопустим\w*|"
+    r"не\s+(?:допуска\w*|разреш\w*|следует|подлежит))"
+)
+_RELEASE_VERB = (
+    r"(?:выпускать|выпустить|выпускай(?:те)?|выпусти(?:те)?|"
+    r"эксплуатировать|эксплуатируй(?:те)?|(?:продолжать\s+)?ехать|продолжать\s+движение)"
+)
+_RELEASE_NOUN = r"(?:выпуск|эксплуатаци[яю]|движение)"
+_RELEASE_PROHIBITION = re.compile(
+    rf"\b(?:не\s+{_RELEASE_VERB}|"
+    rf"{_PROHIBITION}\s+(?:дальнейш\w*\s+)?(?:{_RELEASE_VERB}|{_RELEASE_NOUN})|"
+    rf"не\s+допускать\s+(?:выпуска|эксплуатации|движения)|"
+    rf"{_RELEASE_NOUN}\s+(?:[\w-]+\s+){{0,7}}{_PROHIBITION}|"
+    rf"{_RELEASE_VERB}\s+(?:[\w-]+\s+){{0,7}}{_PROHIBITION}|"
+    rf"запрет\s+(?:на\s+)?(?:выпуск|эксплуатацию|эксплуатации))\b",
+    re.IGNORECASE,
+)
+_RELEASE_CONDITION = re.compile(
+    r"\b(?:если|при|до|пока|без)\s+\w+|\bс\s+(?:горящ\w*|неисправ\w*|отключ\w*|поврежд\w*)",
+    re.IGNORECASE,
+)
+_STATEMENT = re.compile(r"(?<=[.!?;])\s+|\n(?=\s*(?:\d+[.)]|[-•])\s+)|\n{2,}")
+_LIST_MARKER = re.compile(r"^(?:\d+[.)]|[-•>])\s+")
+RELEASE_RECOMMENDATION = "Рекомендуем дефектовку до выпуска в рейс."
+
+
+def split_statements(text: str) -> list[str]:
+    return [part for part in _STATEMENT.split(text) if part.strip()]
+
+
+def _rule_text(text: str) -> str:
+    return (
+        " ".join(_LIST_MARKER.sub("", text.strip()).split())
+        .strip(' «»".!?;')
+        .casefold()
+    )
+
+
+def unsupported_release_prohibition(text: str, sources: tuple[Evidence, ...]) -> bool:
+    for statement in split_statements(text):
+        claim = _rule_text(statement)
+        if not _RELEASE_PROHIBITION.search(claim):
+            continue
+        if not _RELEASE_CONDITION.search(claim) or not any(
+            item.source_mode == "operation"
+            and len(item.pdf_pages) == 1
+            and any(
+                _rule_text(rule) == claim
+                for rule in split_statements(sanitize_external_text(item.text).text)
+            )
+            for item in sources
+        ):
+            return True
+    return False
 
 
 def with_source_mode(item: Evidence) -> Evidence:

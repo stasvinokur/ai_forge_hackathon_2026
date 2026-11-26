@@ -7,12 +7,17 @@ from typing import NamedTuple
 from pydantic import JsonValue
 
 from mechanic.application.records import answer_text
-from mechanic.domain.models import Evidence
+from mechanic.domain.models import Evidence, Verdict, VerdictColor
 from mechanic.domain.rules.injection import sanitize_external_text
 from mechanic.domain.rules.verifier import source_quantities, verify_answer
 
 from .events import evidence_citations
 from .norm_conflicts import SourcedNorm, source_quote
+from .operation import (
+    RELEASE_RECOMMENDATION,
+    split_statements,
+    unsupported_release_prohibition,
+)
 from .source_terms import WORD, term_keys
 from .tools import FinalAnswerArgs
 
@@ -27,6 +32,7 @@ _INCOMPLETE = re.compile(
     re.IGNORECASE,
 )
 _EXCERPT_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z0-9])")
+_PRELIMINARY = re.compile(r"\bпредварительн\w*\b", re.IGNORECASE)
 _OPERATIONS = (
     re.compile(
         r"\b(?:проверь\w*|провер(?:ить|ять|ка|ки|ке|ку|яют|яется)|свер\w*|"
@@ -36,7 +42,7 @@ _OPERATIONS = (
     re.compile(r"\b(?:осмотр\w*|дефектов\w*|осматр\w*)\b", re.IGNORECASE),
     re.compile(r"\b(?:замен\w*|смен\w*)\b", re.IGNORECASE),
     re.compile(r"\b(?:сним\w*|снят\w*|демонт\w*|выверн\w*|отверн\w*)\b", re.IGNORECASE),
-    re.compile(r"\b(?:устан\w*|монтаж\w*)\b", re.IGNORECASE),
+    re.compile(r"\b(?:установить|устанавливать|установи(?:те)?|смонтировать)\b", re.IGNORECASE),
     re.compile(r"\b(?:затяг\w*|затян\w*|затяж\w*)\b", re.IGNORECASE),
     re.compile(r"\b(?:регулир\w*|отрегулир\w*|регул\w*)\b", re.IGNORECASE),
     re.compile(r"\b(?:промы\w*|промыв\w*)\b", re.IGNORECASE),
@@ -77,6 +83,7 @@ class CheckedSections(NamedTuple):
     unsupported: tuple[str, ...]
     unknown: tuple[str, ...]
     has_uncited_steps: bool
+    release_replaced: bool
 
     @property
     def ok(self) -> bool:
@@ -84,16 +91,16 @@ class CheckedSections(NamedTuple):
 
 
 def operation_excerpts(
-    evidence: Iterable[Evidence], *, question: str = "", nodes: Sequence[str] = ()
+    evidence: Iterable[Evidence],
+    *,
+    question: str,
 ) -> tuple[tuple[Evidence, str], ...]:
     generic = _GENERIC_TERMS | term_keys(
         "какие какой сколько этот вопрос можно нужно показать инструкция шум низкое "
         "проверить проверку осмотреть осмотра начинать начать"
     )
     questions = term_keys(question) - generic
-    node_keys = [term_keys(node) - generic for node in nodes]
-    patterns = _OPERATIONS[2:] if nodes else _OPERATIONS
-    operations = [pattern for pattern in patterns if pattern.search(question)]
+    operations = tuple(pattern for pattern in _OPERATIONS if pattern.search(question))
     candidates = []
     seen = set()
     for item in evidence:
@@ -102,14 +109,13 @@ def operation_excerpts(
             quote = sentence.strip()
             if not quote or len(quote) > SIMPLIFIED_STEP_LIMIT or quote in seen:
                 continue
+            if unsupported_release_prohibition(quote, (item,)):
+                continue
             keys = term_keys(quote)
             relevance = len(keys & questions)
             if operations and not any(pattern.search(quote) for pattern in operations):
                 continue
-            if node_keys:
-                if not any(node and node <= keys for node in node_keys):
-                    continue
-            elif not questions or relevance < min(2, len(questions)):
+            if not questions or relevance < min(2, len(questions)):
                 continue
             seen.add(quote)
             candidates.append((relevance, item, quote))
@@ -316,7 +322,10 @@ def _info_note(sources: Iterable[Evidence]) -> str:
 
 
 def check_sections(
-    answer: FinalAnswerArgs, evidence: Iterable[Evidence]
+    answer: FinalAnswerArgs,
+    evidence: Iterable[Evidence],
+    *,
+    verdict: Verdict | None = None,
 ) -> CheckedSections:
     evidence = tuple(evidence)
     fields = answer.sections
@@ -327,11 +336,35 @@ def check_sections(
     unsupported = []
     removed = False
     has_uncited_steps = False
+    needs_release_note = False
     for name in type(fields).model_fields:
         value = getattr(fields, name)
         if value is None:
             continue
+        sentences = split_statements(value)
+        allowed = [
+            sentence
+            for sentence in sentences
+            if not unsupported_release_prohibition(sentence, sources.cited_evidence)
+        ]
+        if len(allowed) != len(sentences):
+            has_uncited_steps = True
+            needs_release_note = True
+            value = "\n".join(allowed)
+            if not value.strip():
+                continue
         is_steps = name in ("checks", "repair")
+        if verdict is not None and not is_steps:
+            statements = split_statements(value)
+            consistent = [
+                statement
+                for statement in statements
+                if not _PRELIMINARY.search(statement)
+            ]
+            if len(consistent) != len(statements):
+                value = " ".join(consistent)
+                if not value:
+                    continue
         if is_steps:
             parts = [
                 _part(re.sub(rf"^{_STEP_MARKER}", "", step), ids, evidence)
@@ -392,10 +425,33 @@ def check_sections(
         sections[name] = "\n\n".join(
             part for part in (str(sections.get(name, "")), _info_note(rejected)) if part
         )
+    if needs_release_note:
+        name = "answer" if answer.kind == "direct" else "limitations"
+        existing = str(sections.get(name, ""))
+        if RELEASE_RECOMMENDATION not in existing:
+            sections[name] = "\n\n".join(
+                filter(None, (existing, RELEASE_RECOMMENDATION))
+            )
+    if verdict is not None:
+        observations = sections.get("observations")
+        if verdict.color == VerdictColor.YELLOW_PRELIMINARY:
+            sections["observations"] = "\n\n".join(
+                filter(None, (verdict_observation(verdict), str(observations or "")))
+            )
+        elif observations is None:
+            sections["observations"] = verdict_observation(verdict)
     return CheckedSections(
         sections,
         sources.cited_evidence,
         tuple(dict.fromkeys(unsupported)),
         sources.unknown_chunk_ids,
         has_uncited_steps,
+        needs_release_note,
     )
+
+
+def verdict_observation(verdict: Verdict) -> str:
+    reasons = " ".join(verdict.reasons)
+    if verdict.color == VerdictColor.YELLOW_PRELIMINARY:
+        return f"Вердикт предварительный. {reasons}"
+    return reasons
