@@ -100,6 +100,11 @@ export function PdfPageModal({ api, target, close }: { api: MechanicApi; target:
                 onClick={() => setZoom((value) => clampZoom(value + zoomStep))}>+</button>
             </div>
           )}
+          {target.citation.excerpt && (
+            <p className="mt-2 text-sm leading-snug wrap-anywhere">
+              <mark className="bg-amber-200 text-slate-950">{target.citation.excerpt}</mark>
+            </p>
+          )}
         </header>
         <div ref={viewport} className="touch-pan-x touch-pan-y overflow-auto overscroll-contain bg-slate-900">
           {error ? <p role="alert" className="p-4 text-amber-200">{error}</p> : url ? (

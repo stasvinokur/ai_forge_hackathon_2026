@@ -54,12 +54,12 @@ export function VehicleSelectPage({ api }: { api: MechanicApi }) {
                   </div>
                   <p className="mt-1 text-sm text-slate-200">{vehicle.make} · {vehicle.model ?? 'Модель не указана'}</p>
                   <p className="text-sm text-slate-300">Двигатель {vehicle.engine_model}</p>
+                  <p className="mt-1 flex items-center gap-2 text-sm text-slate-200">
+                    <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-full ${triage.dot}`} />
+                    {triage.label}
+                  </p>
                 </div>
-                <span className="flex items-center gap-2">
-                  <span aria-hidden="true" className={`size-3 rounded-full ${triage.dot}`} />
-                  <span className="sr-only">{triage.label}</span>
-                  <span aria-hidden="true" className="text-xl text-slate-400">›</span>
-                </span>
+                <span aria-hidden="true" className="text-xl text-slate-400">›</span>
               </Link>
             </li>
           )

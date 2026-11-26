@@ -1,4 +1,16 @@
 import type { Verdict } from './agent'
+import type { TicketDraft } from './ticket'
+
+const inspectionRequired = 'Подтвердите осмотр'
+
+export interface SessionState {
+  verdict: Verdict | null
+  injection_detected: boolean
+  inspection_confirmed: boolean
+  ticket_allowed: boolean
+  ticket_block_reason: string | null
+  draft: TicketDraft | null
+}
 
 const verdictStyles = {
   green: { heading: 'Норма — можно эксплуатировать', classes: 'verdict-green', action: '' },
@@ -23,13 +35,8 @@ export function presentVerdict(verdict: Verdict) {
     : presentation
 }
 
-export function canConfirmInspection(verdict: Verdict): boolean {
-  return verdict.status === 'anomaly' && verdict.color === 'yellow_preliminary' && !verdict.inspection_confirmed
-}
-
-export function canRequestTicket(verdict: Verdict): boolean {
-  return verdict.status === 'anomaly' &&
-    (verdict.color === 'red' || (verdict.color === 'yellow_preliminary' && verdict.inspection_confirmed))
+export function canConfirmInspection(state: Omit<SessionState, 'draft'> | undefined): boolean {
+  return !!state?.verdict && !state.inspection_confirmed && state.ticket_block_reason === inspectionRequired
 }
 
 export function hasEngineMismatch(verdict: Verdict): boolean {

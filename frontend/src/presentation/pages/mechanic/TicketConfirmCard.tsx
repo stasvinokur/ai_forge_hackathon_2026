@@ -1,22 +1,25 @@
 import type { SessionTicket, TicketReview } from '../../../application/tickets'
 import type { CitationTarget } from '../../../domain/chat'
-import { canSendTicket, ticketSourcePages, unknownTicketMessage, urgencyLabel } from '../../../domain/ticket'
+import { canSendTicket, unknownTicketMessage, urgencyLabel } from '../../../domain/ticket'
 import type { Urgency } from '../../../domain/ticket'
 import { SourceChips } from './CitationChip'
 
-export function TicketConfirmCard({ review, anomalyTitle, changeUrgency, confirm, openPage }: {
+export function TicketConfirmCard({ review, anomalyTitle, ticketAllowed, busy, changeUrgency, confirm, refresh, openPage }: {
   review: TicketReview
   anomalyTitle: string | null
+  ticketAllowed: boolean
+  busy: boolean
   changeUrgency: SessionTicket['changeUrgency']
   confirm: SessionTicket['confirm']
+  refresh: () => void
   openPage: (target: CitationTarget) => void
 }) {
   const { draft, pending, message, urgencySaved } = review
-  const { vehicle_id, session_id, anomaly_type, conclusion, operations, spare_parts, references } = draft.payload
+  const { vehicle_id, session_id, anomaly_type, conclusion, operations, spare_parts } = draft.payload
   const failed = draft.state === 'failed'
   const sending = pending === 'confirm' || draft.state === 'sending'
-  const canSend = canSendTicket(draft.state)
-  const sources = ticketSourcePages(references)
+  const canSend = ticketAllowed && canSendTicket(draft.state)
+  const sources = draft.references_ui.map(({ manual, ...page }) => ({ ...page, designation: manual }))
   const details = [
     ['Машина', vehicle_id],
     ['Проверка', session_id],
@@ -27,6 +30,11 @@ export function TicketConfirmCard({ review, anomalyTitle, changeUrgency, confirm
   return (
     <section className="panel grid min-w-0 gap-4 wrap-anywhere" aria-labelledby="ticket-title">
       <h3 id="ticket-title" className="text-lg font-semibold">Карточка заявки</h3>
+      {draft.state === 'created' && (
+        <p role="status" className="text-emerald-200">
+          {draft.ticket_id ? `Заявка ${draft.ticket_id} создана` : 'Заявка создана. Номер указан в истории машины.'}
+        </p>
+      )}
       <dl className="grid gap-2">
         {details.map(([label, value]) => (
           <div key={label}>
@@ -41,7 +49,7 @@ export function TicketConfirmCard({ review, anomalyTitle, changeUrgency, confirm
           id="ticket-urgency"
           className="field min-w-0 disabled:opacity-60"
           value={draft.urgency}
-          disabled={!!pending || (!canSend && !failed)}
+          disabled={busy || !!pending || (!canSend && !(ticketAllowed && failed))}
           aria-describedby="ticket-urgency-reason"
           onChange={(event) => void changeUrgency(event.target.value as Urgency)}
         >
@@ -73,26 +81,28 @@ export function TicketConfirmCard({ review, anomalyTitle, changeUrgency, confirm
           <SourceChips citations={sources} open={openPage} label="Источники заявки" />
         </section>
       )}
-      <div className="grid gap-2 border-t border-slate-700 pt-4">
+      <div className="grid gap-2 border-t border-slate-700 pt-4 empty:hidden">
         {draft.state === 'unknown' && (
           <p role="alert" className="rounded-lg border border-amber-700 bg-amber-950/55 px-3 py-2 text-amber-100">
-            {unknownTicketMessage}
+            {draft.message || unknownTicketMessage}
           </p>
         )}
-        {(failed || (message && canSend)) && (
+        {(failed || message) && (
           <p role="alert" className="rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-red-200">
-            {message || 'Не удалось отправить заявку.'}
+            {message || draft.message || 'Не удалось отправить заявку.'}
           </p>
         )}
-        {failed && (
-          <button type="button" className="secondary-button w-full" disabled={!!pending} onClick={() => void changeUrgency(draft.urgency)}>
+        {ticketAllowed && failed && (
+          <button type="button" className="secondary-button w-full" disabled={busy || !!pending} onClick={() => void changeUrgency(draft.urgency)}>
             Подготовить к повторной отправке
           </button>
         )}
-        {draft.state === 'created' && <p role="status">Заявка создана. Номер указан в истории машины.</p>}
         {sending && <p role="status" className="text-sm text-slate-300">Отправляю заявку в ТОиР…</p>}
-        {(canSend || sending) && (
-          <button type="button" className="primary-button w-full" disabled={!!pending || sending} onClick={() => void confirm()}>
+        {(draft.state === 'sending' || draft.state === 'unknown') && (
+          <button type="button" className="secondary-button w-full" disabled={busy} onClick={refresh}>Проверить статус заявки</button>
+        )}
+        {(canSend || pending === 'confirm') && (
+          <button type="button" className="primary-button w-full" disabled={busy || !!pending || sending} onClick={() => void confirm()}>
             Подтвердить и отправить в ТОиР
           </button>
         )}

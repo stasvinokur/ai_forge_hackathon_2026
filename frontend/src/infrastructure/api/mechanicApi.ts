@@ -7,6 +7,7 @@ import { parseAgentEvents } from './sse'
 type AuthUser = components['schemas']['AuthUser']
 type LoginRequest = paths['/api/auth/login']['post']['requestBody']['content']['application/json']
 type ConsentRequest = paths['/api/auth/consent']['post']['requestBody']['content']['application/json']
+type SessionStateResponse = components['schemas']['SessionState']
 
 function jsonRequest(body: object, method: 'POST' | 'PATCH' = 'POST'): RequestInit {
   return {
@@ -31,9 +32,12 @@ async function readUser(response: Response): Promise<SessionUser> {
   return { login: user.login, role: user.role, consentGranted: user.consent_granted }
 }
 
-export function createMechanicApi(fetcher: typeof fetch = fetch): MechanicApi {
+export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?: () => void): MechanicApi {
   async function request(path: string, options?: RequestInit): Promise<Response> {
     const response = await fetcher(path, { ...options, credentials: 'include' })
+    if (response.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/me' && !options?.signal?.aborted) {
+      onUnauthorized?.()
+    }
     if (!response.ok) throw await readError(response)
     return response
   }
@@ -63,6 +67,21 @@ export function createMechanicApi(fetcher: typeof fetch = fetch): MechanicApi {
     },
     async getVehicle(vehicleId, signal) {
       return (await request(`/api/vehicles/${encodeURIComponent(vehicleId)}`, { signal })).json()
+    },
+    async getSessionState({ vehicle_id, session_id }, signal) {
+      const path = `/api/vehicles/${encodeURIComponent(vehicle_id)}/sessions/${encodeURIComponent(session_id)}/state`
+      const state: SessionStateResponse = await (await request(path, { signal, cache: 'no-store' })).json()
+      return state
+    },
+    async getVehicleHistory(vehicleId, signal) {
+      return (await request(`/api/vehicles/${encodeURIComponent(vehicleId)}/history`, { signal })).json()
+    },
+    async getFleet(engineModel, signal) {
+      const query = engineModel ? `?${new URLSearchParams({ engine_model: engineModel })}` : ''
+      return (await request(`/api/fleet${query}`, { signal })).json()
+    },
+    async listAudit(signal) {
+      return (await request('/api/audit?limit=100', { signal })).json()
     },
     async getChatMessages({ vehicle_id, session_id }, signal) {
       const query = new URLSearchParams({ session_id })

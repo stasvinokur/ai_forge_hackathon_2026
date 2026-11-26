@@ -1,34 +1,49 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useState } from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router'
-import { AuthProvider } from '../application/auth'
+import { lazy, Suspense, useState } from 'react'
+import { BrowserRouter, Outlet, Route, Routes, useMatch } from 'react-router'
+import { AuthProvider, clearAuthSession } from '../application/auth'
 import type { MechanicApi } from '../application/ports'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
+import { createBrowserSpeechInput } from '../infrastructure/speech/browserSpeechInput'
 import { AuthGuard } from '../presentation/components/AuthGuard'
 import { UserMenu } from '../presentation/components/UserMenu'
 import { ConsentPage } from '../presentation/pages/common/ConsentPage'
 import { LoginPage } from '../presentation/pages/common/LoginPage'
-import { FleetPage } from '../presentation/pages/fleet/FleetPage'
+import { AuditLogPage } from '../presentation/pages/fleet/AuditLogPage'
+import { FleetLayout } from '../presentation/pages/fleet/FleetLayout'
+import { FleetOverviewPage } from '../presentation/pages/fleet/FleetOverviewPage'
 import { VehiclePage } from '../presentation/pages/mechanic/VehiclePage'
 import { VehicleSelectPage } from '../presentation/pages/mechanic/VehicleSelectPage'
 
-const mechanicApi = createMechanicApi()
+const speechInput = createBrowserSpeechInput()
+const FleetVehiclePage = lazy(() => import('../presentation/pages/fleet/FleetVehiclePage'))
 
-export function App({ api = mechanicApi }: { api?: MechanicApi }) {
+function AppFrame() {
+  const fleet = useMatch('/fleet/*')
+  return (
+    <div className={`mx-auto grid min-w-0 gap-5 px-4 py-5 sm:px-6 sm:py-8 ${fleet ? 'max-w-7xl' : 'max-w-lg'}`}>
+      <header className={fleet ? 'grid gap-4 sm:flex sm:items-center sm:justify-between' : 'grid gap-4'}>
+        <div className="flex items-center gap-3 font-semibold">
+          <img src="/icon-192.png" alt="" className="size-9 rounded-lg" />
+          Цифровой механик
+        </div>
+        <UserMenu />
+      </header>
+      <Outlet />
+    </div>
+  )
+}
+
+export function App({ api: providedApi }: { api?: MechanicApi }) {
   const [queryClient] = useState(() => new QueryClient())
+  const [mechanicApi] = useState(() => createMechanicApi(fetch, () => clearAuthSession(queryClient)))
+  const api = providedApi ?? mechanicApi
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider api={api}>
         <BrowserRouter>
-          <div className="mx-auto grid max-w-lg gap-5 px-4 py-5 sm:px-6 sm:py-8">
-            <header className="grid gap-4">
-              <div className="flex items-center gap-3 font-semibold">
-                <img src="/icon-192.png" alt="" className="size-9 rounded-lg" />
-                Цифровой механик
-              </div>
-              <UserMenu />
-            </header>
-            <Routes>
+          <Routes>
+            <Route element={<AppFrame />}>
               <Route element={<AuthGuard access="login" />}>
                 <Route path="/login" element={<LoginPage />} />
               </Route>
@@ -37,14 +52,24 @@ export function App({ api = mechanicApi }: { api?: MechanicApi }) {
               </Route>
               <Route element={<AuthGuard access="mechanic" />}>
                 <Route path="/mechanic" element={<VehicleSelectPage api={api} />} />
-                <Route path="/mechanic/:vehicleId" element={<VehiclePage api={api} />} />
+              </Route>
+              <Route element={<AuthGuard access="workshop" />}>
+                <Route path="/mechanic/:vehicleId" element={<VehiclePage api={api} speechInput={speechInput} />} />
               </Route>
               <Route element={<AuthGuard access="chief" />}>
-                <Route path="/fleet" element={<FleetPage />} />
+                <Route path="/fleet" element={<FleetLayout />}>
+                  <Route index element={<FleetOverviewPage api={api} />} />
+                  <Route path="audit" element={<AuditLogPage api={api} />} />
+                  <Route path=":vehicleId" element={(
+                    <Suspense fallback={<p role="status">Загружаем карточку машины…</p>}>
+                      <FleetVehiclePage api={api} />
+                    </Suspense>
+                  )} />
+                </Route>
               </Route>
               <Route path="*" element={<AuthGuard access="start" />} />
-            </Routes>
-          </div>
+            </Route>
+          </Routes>
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>

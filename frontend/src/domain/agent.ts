@@ -20,17 +20,33 @@ export interface CitationPage {
   designation: string
   pdf_page: number
   doc_id: string
+  excerpt?: string
 }
 
 export interface Citation extends CitationPage {
   chunk_id: string
 }
 
+interface AnswerStep {
+  text: string
+  citations: (Citation & { excerpt: string })[]
+}
+
+export interface NormConflictRow {
+  value: string
+  unit: string
+  designation: string
+  pdf_page: number
+  condition: string
+}
+
 export interface AgentAnswer {
   kind: 'direct' | 'diagnostic'
-  sections: Partial<Record<'answer' | 'observations' | 'hypotheses' | 'checks' | 'repair' | 'limitations', string>>
+  sections: Partial<Record<'answer' | 'observations' | 'hypotheses' | 'limitations', string>> &
+    Partial<Record<'checks' | 'repair', string | { steps: AnswerStep[] }>>
   citations: Citation[]
   refusal_reason: string | null
+  norms_conflict?: NormConflictRow[] | null
 }
 
 interface AgentEventData {

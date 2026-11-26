@@ -1,8 +1,10 @@
 import type { AgentEvent } from '../domain/agent'
 import type { SessionUser } from '../domain/auth'
 import type { ChatMessage, CitationTarget } from '../domain/chat'
+import type { SessionState } from '../domain/diagnosis'
+import type { AuditRecord, FleetOverview } from '../domain/fleet'
 import type { TicketConfirmation, TicketDraft, TicketSummary, Urgency } from '../domain/ticket'
-import type { VehicleDetail, VehicleSummary } from '../domain/vehicle'
+import type { VehicleDetail, VehicleHistory, VehicleSummary } from '../domain/vehicle'
 
 export interface LoginCredentials {
   login: string
@@ -34,6 +36,10 @@ export interface MechanicApi {
   logout(): Promise<void>
   listVehicles(signal?: AbortSignal): Promise<VehicleSummary[]>
   getVehicle(vehicleId: string, signal?: AbortSignal): Promise<VehicleDetail>
+  getSessionState(selection: InspectionRequest, signal?: AbortSignal): Promise<SessionState>
+  getVehicleHistory(vehicleId: string, signal?: AbortSignal): Promise<VehicleHistory>
+  getFleet(engineModel?: string, signal?: AbortSignal): Promise<FleetOverview>
+  listAudit(signal?: AbortSignal): Promise<AuditRecord[]>
   chat(request: ChatRequest, signal?: AbortSignal): AsyncIterable<AgentEvent>
   getChatMessages(selection: InspectionRequest, signal?: AbortSignal): Promise<ChatMessage[]>
   getPdfPage(target: CitationTarget, signal?: AbortSignal): Promise<Blob>

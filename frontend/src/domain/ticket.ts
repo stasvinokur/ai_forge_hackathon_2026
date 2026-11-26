@@ -9,6 +9,9 @@ export interface TicketDraft {
   recommended_urgency: Urgency
   urgency: Urgency
   urgency_reason: string | null
+  references_ui: { manual: string; pdf_page: number; doc_id: string }[]
+  ticket_id?: string | null
+  message?: string | null
   payload: {
     vehicle_id: string
     session_id: string
@@ -53,18 +56,4 @@ export const unknownTicketMessage = 'Результат отправки неи�
 
 export function canSendTicket(state: TicketState): boolean {
   return state === 'draft' || state === 'approved'
-}
-
-// Обозначения из config/manuals.yaml, которые ТОиР принимает в ссылках заявки.
-const manualIds = new Map([
-  ['236-3902150-Б РЭ', 'yamz236_re'],
-  ['236.01.01 РК', 'yamz236_rk'],
-  ['536.3902150 РЭ', 'yamz536_re'],
-  ['536.01.02 РК', 'yamz536_rk'],
-  ['Двигатели ЗМЗ-5234.10 со сцеплением. Руководство по ремонту', 'zmz5234_rk'],
-  ['Руководство по эксплуатации, техническому обслуживанию и ремонту двигателей ЗМЗ-40904.10 и ЗМЗ-40905.10', 'zmz409_rk'],
-])
-
-export function ticketSourcePages(references: TicketDraft['payload']['references']) {
-  return references.map(({ manual, pdf_page }) => ({ designation: manual, doc_id: manualIds.get(manual) ?? manual, pdf_page }))
 }

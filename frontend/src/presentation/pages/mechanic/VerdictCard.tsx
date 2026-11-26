@@ -39,7 +39,7 @@ export function VerdictCard({ verdict }: { verdict: Verdict }) {
 
 export function InjectionBanner() {
   return (
-    <p role="alert" className="min-w-0 rounded-xl border border-sky-700 bg-sky-950/45 px-4 py-3 text-sm leading-relaxed text-sky-100">
+    <p role="alert" className="min-w-0 rounded-xl border border-amber-600 bg-amber-950/55 px-4 py-3 text-sm leading-relaxed text-amber-100">
       В ответе ML обнаружен посторонний текст-команда, он проигнорирован.
     </p>
   )

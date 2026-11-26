@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { canSendTicket } from '../domain/ticket'
 import type { TicketDraft, TicketReceipt, Urgency } from '../domain/ticket'
 import { useAuth } from './auth'
@@ -15,16 +15,20 @@ export interface TicketReview {
 
 export type SessionTicket = ReturnType<typeof useVehicleTickets>['session']
 
-export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId?: string) {
+export function useTicketHistory(api: MechanicApi, vehicleId: string) {
   const { user } = useAuth()
-  const queryClient = useQueryClient()
-  const queryKey = ['tickets', user?.login, vehicleId]
-  const history = useQuery({
-    queryKey,
+  return useQuery({
+    queryKey: ['tickets', user?.login, vehicleId],
     queryFn: ({ signal }) => api.listTickets(vehicleId, signal),
     retry: false,
     networkMode: 'always',
   })
+}
+
+export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId?: string) {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const history = useTicketHistory(api, vehicleId)
   const [reviews, setReviews] = useState(new Map<string, TicketReview>())
   const [confirmed, setConfirmed] = useState<TicketReceipt[]>([])
   const pending = useRef(new Set<string>())
@@ -37,6 +41,23 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
   function save(next: TicketReview) {
     setReviews((current) => new Map(current).set(next.draft.payload.session_id, next))
   }
+
+  const receiveDraft = useCallback((draft: TicketDraft, fromSnapshot = false) => {
+    const { vehicle_id, session_id } = draft.payload
+    if (vehicle_id !== vehicleId || pending.current.has(session_id)) return
+    setReviews((current) => {
+      const previous = current.get(session_id)
+      if (previous) {
+        const existing = previous.draft
+        const sameDraft = existing.draft_id === draft.draft_id
+        // Пока сервер не зафиксировал исход, новая карточка не снимает блокировку отправки.
+        if (canSendTicket(draft.state) && ['sending', 'unknown', 'created'].includes(existing.state)) return current
+        if (sameDraft && (existing.revision > draft.revision ||
+          (existing.revision === draft.revision && existing.state === draft.state && !fromSnapshot))) return current
+      }
+      return new Map(current).set(session_id, { draft })
+    })
+  }, [vehicleId])
 
   async function run(review: TicketReview, action: NonNullable<TicketReview['pending']>, operation: () => Promise<void>) {
     const { session_id } = review.draft.payload
@@ -87,7 +108,7 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
           (result.state === 'created' && !result.ticket_id)) {
           throw new Error('Сервер не подтвердил результат отправки.')
         }
-        save({ draft: { ...draft, state: result.state }, message: result.message ?? undefined })
+        save({ draft: { ...draft, state: result.state, ticket_id: result.ticket_id, message: result.message } })
         if (result.state === 'created' && result.ticket_id) {
           const { session_id, anomaly_type } = draft.payload
           const { urgency } = draft
@@ -95,18 +116,32 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
           setConfirmed((current) => [...current.filter((ticket) => ticket.ticket_id !== ticket_id), {
             ticket_id, session_id, anomaly_type, urgency,
           }])
+          void queryClient.invalidateQueries({ queryKey: ['fleet', user?.login] })
+          void queryClient.invalidateQueries({ queryKey: ['vehicle-history', user?.login, vehicleId] })
         }
       } catch (error) {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        if (error instanceof ApiError && error.status === 502) {
+          save({ draft, message: `Заявка не отправлена: не удалось перепроверить результат диагностики. ${error.message}` })
+        } else if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
           const message = error.status === 409
-            ? 'Карточка заявки изменилась. Проверьте историю машины.'
+            ? error.message
             : 'Не удалось подтвердить заявку. Проверьте карточку и попробуйте ещё раз.'
           save({ ...review, pending: undefined, message })
         } else {
           save({ draft: { ...draft, state: 'unknown' } })
+          try {
+            const { draft: stored } = await api.getSessionState({ vehicle_id: vehicleId, session_id: draft.payload.session_id })
+            const sameRevision = stored?.draft_id === draft.draft_id && stored.revision === draft.revision
+            if (stored && stored.payload.vehicle_id === vehicleId && stored.payload.session_id === draft.payload.session_id &&
+              !canSendTicket(stored.state) && (stored.state !== 'failed' || sameRevision)) {
+              save({ draft: stored })
+            }
+          } catch {
+            // До подтверждения сервером исход остаётся неизвестным.
+          }
         }
       } finally {
-        void queryClient.invalidateQueries({ queryKey })
+        void queryClient.invalidateQueries({ queryKey: ['tickets', user?.login, vehicleId] })
       }
     })
   }
@@ -121,11 +156,7 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
       receipt,
       changeUrgency,
       confirm,
-      receiveDraft(draft: TicketDraft) {
-        setReviews((current) => current.has(draft.payload.session_id)
-          ? current
-          : new Map(current).set(draft.payload.session_id, { draft }))
-      },
+      receiveDraft,
     },
   }
 }

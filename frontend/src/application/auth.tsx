@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { createContext, useContext, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SessionUser } from '../domain/auth'
@@ -19,6 +20,10 @@ interface AuthSession {
 
 const AuthContext = createContext<AuthSession | null>(null)
 const sessionKey = ['auth', 'session'] as const
+
+export function clearAuthSession(queryClient: QueryClient) {
+  queryClient.setQueryData(sessionKey, null)
+}
 
 export function AuthProvider({ api, children }: { api: MechanicApi; children: ReactNode }) {
   const queryClient = useQueryClient()

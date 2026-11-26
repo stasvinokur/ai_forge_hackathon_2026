@@ -89,10 +89,283 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vehicles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Машины и последние проверки */
+        get: operations["vehicles_api_vehicles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vehicles/{vehicle_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Карточка машины */
+        get: operations["vehicle_detail_api_vehicles__vehicle_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vehicles/{vehicle_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** История машины */
+        get: operations["vehicle_history_api_vehicles__vehicle_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vehicles/{vehicle_id}/sessions/{session_id}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Снимок состояния проверки */
+        get: operations["session_state_api_vehicles__vehicle_id__sessions__session_id__state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Чат с агентом */
+        post: operations["chat_api_chat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/{vehicle_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** История сообщений */
+        get: operations["chat_messages_api_chat__vehicle_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inspection/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Подтвердить дефект по результатам осмотра */
+        post: operations["confirm_inspection_api_inspection_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tickets/drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Изменить срочность черновика */
+        patch: operations["update_draft_api_tickets_drafts__draft_id__patch"];
+        trace?: never;
+    };
+    "/api/tickets/drafts/{draft_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Подтвердить отправку заявки */
+        post: operations["confirm_ticket_api_tickets_drafts__draft_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Отправленные заявки */
+        get: operations["tickets_api_tickets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pages/{doc_id}/{pdf_page}.png": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Изображение страницы руководства */
+        get: operations["page_png_api_pages__doc_id___pdf_page__png_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сводка по парку */
+        get: operations["fleet_api_fleet_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Журнал аудита */
+        get: operations["audit_api_audit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Answer */
+        Answer: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "direct" | "diagnostic";
+            /** Sections */
+            sections: {
+                [key: string]: string | components["schemas"]["CitedSteps"];
+            };
+            /** Citations */
+            citations: components["schemas"]["Citation"][];
+            /** Refusal Reason */
+            refusal_reason: string | null;
+            /** Norms Conflict */
+            norms_conflict?: components["schemas"]["NormConflictRow"][] | null;
+        };
+        /** AuditRecord */
+        AuditRecord: {
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /** Login */
+            login: string;
+            /** Event */
+            event: string;
+            /** Vehicle Id */
+            vehicle_id: string | null;
+            /** Session Id */
+            session_id: string | null;
+            /** Question */
+            question: string | null;
+            /** Tools */
+            tools: string[];
+            /** Citations */
+            citations: components["schemas"]["Citation"][];
+            /** Answer Kind */
+            answer_kind: ("direct" | "diagnostic") | null;
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Cost */
+            cost: string | null;
+            /** Latency Ms */
+            latency_ms: number | null;
+        };
         /** AuthErrorResponse */
         AuthErrorResponse: {
             /** Detail */
@@ -106,10 +379,140 @@ export interface components {
             /** Consent Granted */
             consent_granted: boolean;
         };
+        /** ChatMessage */
+        ChatMessage: {
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "agent";
+            /** Text */
+            text: string;
+            answer?: components["schemas"]["Answer"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ChatRequest */
+        ChatRequest: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Session Id */
+            session_id: string;
+            /** Message */
+            message: string;
+            /**
+             * Draft Requested
+             * @default false
+             */
+            draft_requested: boolean;
+        };
+        /** CheckSelection */
+        CheckSelection: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Session Id */
+            session_id: string;
+        };
+        /** Citation */
+        Citation: {
+            /** Designation */
+            designation: string;
+            /** Pdf Page */
+            pdf_page: number;
+            /** Doc Id */
+            doc_id: string;
+            /** Chunk Id */
+            chunk_id: string;
+        };
+        /** CitedStep */
+        CitedStep: {
+            /** Text */
+            text: string;
+            /** Citations */
+            citations: components["schemas"]["StepCitation"][];
+        };
+        /** CitedSteps */
+        CitedSteps: {
+            /** Steps */
+            steps: components["schemas"]["CitedStep"][];
+        };
         /** ConsentRequest */
         ConsentRequest: {
             /** Accepted */
             accepted: boolean;
+        };
+        /**
+         * DiagnosisStatus
+         * @enum {string}
+         */
+        DiagnosisStatus: "normal" | "anomaly" | "check_failed";
+        /** DraftRevision */
+        DraftRevision: {
+            /** Revision */
+            revision: number;
+        };
+        /** DraftUpdate */
+        DraftUpdate: {
+            /** Revision */
+            revision: number;
+            urgency_override: components["schemas"]["Urgency"] | null;
+        };
+        /** FleetCounts */
+        FleetCounts: {
+            /** Normal */
+            normal: number;
+            /** Attention */
+            attention: number;
+            /** Quarantine */
+            quarantine: number;
+            /** In Repair */
+            in_repair: number;
+        };
+        /** FleetResponse */
+        FleetResponse: {
+            counts: components["schemas"]["FleetCounts"];
+            /** Vehicles */
+            vehicles: components["schemas"]["FleetVehicle"][];
+        };
+        /** FleetVehicle */
+        FleetVehicle: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string;
+            /** Make */
+            make: string;
+            /** Model */
+            model: string | null;
+            /** Vehicle Type */
+            vehicle_type: string;
+            /** Engine Model */
+            engine_model: string;
+            /** Fuel */
+            fuel: string;
+            /** Last Session Id */
+            last_session_id: string | null;
+            /** Last Checked At */
+            last_checked_at: string | null;
+            last_status: components["schemas"]["DiagnosisStatus"] | null;
+            triage: components["schemas"]["TriageStatus"];
+            /** Reason */
+            reason: string;
+            /** Repeat Codes */
+            repeat_codes: string[];
+            /** Has Ticket */
+            has_ticket: boolean;
+        };
+        /** InspectionConfirmation */
+        InspectionConfirmation: {
+            /**
+             * Inspection Confirmed
+             * @constant
+             */
+            inspection_confirmed: true;
         };
         /** LoginRequest */
         LoginRequest: {
@@ -121,11 +524,327 @@ export interface components {
              */
             password: string;
         };
+        /** ManualPage */
+        ManualPage: {
+            /** Doc Id */
+            doc_id: string;
+            /** Page */
+            page: number;
+        };
+        /** NormConflictRow */
+        NormConflictRow: {
+            /** Value */
+            value: string;
+            /** Unit */
+            unit: string;
+            /** Designation */
+            designation: string;
+            /** Pdf Page */
+            pdf_page: number;
+            /** Condition */
+            condition: string;
+        };
+        /** Reference */
+        Reference: {
+            /** Manual */
+            manual: string;
+            /** Pdf Page */
+            pdf_page: number;
+        };
         /**
          * Role
          * @enum {string}
          */
         Role: "mechanic" | "chief";
+        /** Session */
+        Session: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Anomaly Score */
+            anomaly_score: number | null;
+            status: components["schemas"]["DiagnosisStatus"];
+            /** Anomaly Type */
+            anomaly_type: string | null;
+            /** Anomaly Title */
+            anomaly_title: string | null;
+            /** Confidence */
+            confidence: number | null;
+            signal_quality: components["schemas"]["SignalQuality"];
+        };
+        /** SessionDraftView */
+        SessionDraftView: {
+            /** Draft Id */
+            draft_id: string;
+            payload: components["schemas"]["TicketRequest"];
+            /** @default draft */
+            state: components["schemas"]["TicketState"];
+            /** Revision */
+            revision: number;
+            recommended_urgency: components["schemas"]["Urgency"];
+            urgency: components["schemas"]["Urgency"];
+            /** Urgency Reason */
+            urgency_reason: string;
+            /** References Ui */
+            references_ui: components["schemas"]["TicketReferenceView"][];
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Message */
+            message: string | null;
+        };
+        /** SessionState */
+        SessionState: {
+            verdict: components["schemas"]["VerdictSnapshot"] | null;
+            /** Injection Detected */
+            injection_detected: boolean;
+            /** Inspection Confirmed */
+            inspection_confirmed: boolean;
+            /** Ticket Allowed */
+            ticket_allowed: boolean;
+            ticket_block_reason: components["schemas"]["TicketBlockReason"] | null;
+            draft: components["schemas"]["SessionDraftView"] | null;
+        };
+        /**
+         * SignalQuality
+         * @enum {string}
+         */
+        SignalQuality: "good" | "warning" | "bad";
+        /** StepCitation */
+        StepCitation: {
+            /** Designation */
+            designation: string;
+            /** Pdf Page */
+            pdf_page: number;
+            /** Doc Id */
+            doc_id: string;
+            /** Chunk Id */
+            chunk_id: string;
+            /** Excerpt */
+            excerpt: string;
+        };
+        /**
+         * TicketBlockReason
+         * @enum {string}
+         */
+        TicketBlockReason: "Сбой записи — заявка недоступна" | "Значимых отклонений нет" | "Код не соответствует конструкции двигателя — заявка недоступна до решения главного механика" | "Подтвердите осмотр";
+        /** TicketConfirmation */
+        TicketConfirmation: {
+            /** Draft Id */
+            draft_id: string;
+            /** Revision */
+            revision: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "created" | "failed" | "unknown" | "sending";
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Message */
+            message: string | null;
+        };
+        /** TicketDraftView */
+        TicketDraftView: {
+            /** Draft Id */
+            draft_id: string;
+            payload: components["schemas"]["TicketRequest"];
+            /** @default draft */
+            state: components["schemas"]["TicketState"];
+            /** Revision */
+            revision: number;
+            recommended_urgency: components["schemas"]["Urgency"];
+            urgency: components["schemas"]["Urgency"];
+            /** Urgency Reason */
+            urgency_reason: string;
+            /** References Ui */
+            references_ui: components["schemas"]["TicketReferenceView"][];
+        };
+        /** TicketReferenceView */
+        TicketReferenceView: {
+            /** Manual */
+            manual: string;
+            /** Pdf Page */
+            pdf_page: number;
+            /** Doc Id */
+            doc_id: string;
+        };
+        /** TicketRequest */
+        TicketRequest: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Session Id */
+            session_id: string;
+            /** Anomaly Type */
+            anomaly_type: string;
+            /** Conclusion */
+            conclusion: string;
+            urgency: components["schemas"]["Urgency"];
+            /** Operations */
+            operations: string[];
+            /** Spare Parts */
+            spare_parts: string[];
+            /** References */
+            references: components["schemas"]["Reference"][];
+        };
+        /**
+         * TicketState
+         * @enum {string}
+         */
+        TicketState: "draft" | "approved" | "sending" | "created" | "failed" | "unknown";
+        /** TicketSummary */
+        TicketSummary: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Draft Id */
+            draft_id: string;
+            /** Session Id */
+            session_id: string;
+            /** Anomaly Type */
+            anomaly_type: string;
+            urgency: components["schemas"]["Urgency"];
+            /**
+             * State
+             * @constant
+             */
+            state: "created";
+            /** Created By */
+            created_by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** Trend */
+        Trend: {
+            /** Points */
+            points: components["schemas"]["TrendPoint"][];
+            /** Threshold */
+            threshold: number;
+            /** Grey Zone */
+            grey_zone: [
+                number,
+                number
+            ];
+            /** Observation */
+            observation: string;
+        };
+        /** TrendPoint */
+        TrendPoint: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Anomaly Score */
+            anomaly_score: number | null;
+            status: components["schemas"]["DiagnosisStatus"];
+        };
+        /**
+         * TriageStatus
+         * @enum {string}
+         */
+        TriageStatus: "normal" | "attention" | "quarantine" | "in_repair";
+        /**
+         * Urgency
+         * @enum {string}
+         */
+        Urgency: "low" | "medium" | "high";
+        /** VehicleDetail */
+        VehicleDetail: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string;
+            /** Make */
+            make: string;
+            /** Model */
+            model: string | null;
+            /** Vehicle Type */
+            vehicle_type: string;
+            /** Engine Model */
+            engine_model: string;
+            /** Fuel */
+            fuel: string;
+            /** Last Session Id */
+            last_session_id: string | null;
+            /** Last Checked At */
+            last_checked_at: string | null;
+            last_status: components["schemas"]["DiagnosisStatus"] | null;
+            triage: components["schemas"]["TriageStatus"];
+            /** Sessions */
+            sessions: components["schemas"]["Session"][];
+        };
+        /** VehicleHistoryResponse */
+        VehicleHistoryResponse: {
+            vehicle: components["schemas"]["VehicleSummary"];
+            /** Checks */
+            checks: components["schemas"]["Session"][];
+            /** Tickets */
+            tickets: components["schemas"]["TicketSummary"][];
+            trend: components["schemas"]["Trend"];
+        };
+        /** VehicleSummary */
+        VehicleSummary: {
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string;
+            /** Make */
+            make: string;
+            /** Model */
+            model: string | null;
+            /** Vehicle Type */
+            vehicle_type: string;
+            /** Engine Model */
+            engine_model: string;
+            /** Fuel */
+            fuel: string;
+            /** Last Session Id */
+            last_session_id: string | null;
+            /** Last Checked At */
+            last_checked_at: string | null;
+            last_status: components["schemas"]["DiagnosisStatus"] | null;
+            triage: components["schemas"]["TriageStatus"];
+        };
+        /**
+         * VerdictColor
+         * @enum {string}
+         */
+        VerdictColor: "green" | "yellow_preliminary" | "red" | "grey";
+        /** VerdictSnapshot */
+        VerdictSnapshot: {
+            color: components["schemas"]["VerdictColor"];
+            /** Reasons */
+            reasons: string[];
+            /**
+             * References
+             * @default []
+             */
+            references: components["schemas"]["ManualPage"][];
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Session Id */
+            session_id: string;
+            status: components["schemas"]["DiagnosisStatus"];
+            /** Anomaly Type */
+            anomaly_type: string | null;
+            /** Anomaly Title */
+            anomaly_title: string | null;
+            /** Anomaly Score */
+            anomaly_score: number | null;
+            /** Confidence */
+            confidence: number | null;
+            signal_quality: components["schemas"]["SignalQuality"];
+            /** Inspection Confirmed */
+            inspection_confirmed: boolean;
+        };
     };
     responses: never;
     parameters: never;
@@ -266,6 +985,794 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthUser"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    vehicles_api_vehicles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleSummary"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    vehicle_detail_api_vehicles__vehicle_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vehicle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleDetail"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    vehicle_history_api_vehicles__vehicle_id__history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vehicle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleHistoryResponse"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    session_state_api_vehicles__vehicle_id__sessions__session_id__state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vehicle_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionState"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    chat_api_chat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Поток событий SSE */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    chat_messages_api_chat__vehicle_id__messages_get: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+            };
+            header?: never;
+            path: {
+                vehicle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatMessage"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    confirm_inspection_api_inspection_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionConfirmation"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Действие недоступно в текущем состоянии */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Ошибка внешнего сервиса */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    update_draft_api_tickets_drafts__draft_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketDraftView"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Действие недоступно в текущем состоянии */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    confirm_ticket_api_tickets_drafts__draft_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftRevision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketConfirmation"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Действие недоступно в текущем состоянии */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Ошибка внешнего сервиса */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    tickets_api_tickets_get: {
+        parameters: {
+            query?: {
+                vehicle_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketSummary"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    page_png_api_pages__doc_id___pdf_page__png_get: {
+        parameters: {
+            query?: {
+                highlight?: string | null;
+            };
+            header?: never;
+            path: {
+                doc_id: string;
+                pdf_page: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Ошибка внешнего сервиса */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    fleet_api_fleet_get: {
+        parameters: {
+            query?: {
+                engine_model?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetResponse"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    audit_api_audit_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditRecord"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
                 };
             };
             /** @description Некорректные данные запроса */

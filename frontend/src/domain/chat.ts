@@ -32,18 +32,20 @@ export function presentAnswer(answer: AgentAnswer, engine: string) {
   const refusal = answer.refusal_reason ? refusalMessage(answer.refusal_reason, engine, sections.answer) : undefined
   const details = !refusal && answer.kind === 'diagnostic'
     ? diagnosticSections.flatMap(({ key, title, checklist }) => {
-        const text = sections[key]?.trim()
-        return text ? [{ title, text, checklist }] : []
+        const section = sections[key]
+        const content = typeof section === 'string' ? section.trim() : section
+        return content && (typeof content === 'string' || content.steps.length) ? [{ title, checklist, content }] : []
       })
     : []
   const sources = uniqueCitationPages(answer.citations)
   const direct = refusal ? undefined : sections.answer?.trim()
+  const hasCitedSteps = typeof sections.checks === 'object' || typeof sections.repair === 'object'
   const evidenceText = [sections.answer, sections.checks, sections.repair, sections.observations, sections.hypotheses]
-    .filter(Boolean).join('\n')
+    .filter((section): section is string => typeof section === 'string').join('\n')
 
   return {
     direct, refusal, details, sources,
-    highlight: pageHighlight(evidenceText),
+    highlight: hasCitedSteps ? undefined : pageHighlight(evidenceText),
     limitations: refusal ? undefined : sections.limitations?.trim(),
   }
 }
@@ -77,7 +79,7 @@ function uniqueCitationPages(citations: Citation[]): Citation[] {
   return [...new Map(citations.map((citation) => [citationPageKey(citation), citation])).values()]
 }
 
-export function pageHighlight(text: string): string | undefined {
+function pageHighlight(text: string): string | undefined {
   const line = text.split(/\r?\n/).find((line) => line.trim())?.trim()
   if (!line) return
   const quote = /«([^»\r\n]{4,90})»|"([^"\r\n]{4,90})"/u.exec(text)

@@ -21,3 +21,13 @@ export function useVehicle(api: MechanicApi, vehicleId: string) {
     networkMode: 'always',
   })
 }
+
+export function useVehicleHistory(api: MechanicApi, vehicleId: string) {
+  const { user } = useAuth()
+  return useQuery({
+    queryKey: ['vehicle-history', user?.login, vehicleId],
+    queryFn: ({ signal }) => api.getVehicleHistory(vehicleId, signal),
+    retry: false,
+    networkMode: 'always',
+  })
+}

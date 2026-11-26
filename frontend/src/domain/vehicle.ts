@@ -1,3 +1,5 @@
+import type { TicketSummary } from './ticket'
+
 export type CheckStatus = 'normal' | 'anomaly' | 'check_failed'
 export type SignalQuality = 'good' | 'warning' | 'bad'
 export type Triage = 'normal' | 'attention' | 'quarantine' | 'in_repair'
@@ -16,19 +18,36 @@ export interface VehicleSummary {
   triage: Triage
 }
 
-export interface VehicleCheck {
+export interface TrendPoint {
   session_id: string
   checked_at: string
   status: CheckStatus
+  anomaly_score: number | null
+}
+
+export interface VehicleCheck extends TrendPoint {
   anomaly_type: string | null
   anomaly_title: string | null
-  anomaly_score: number | null
   confidence: number | null
   signal_quality: SignalQuality
 }
 
 export interface VehicleDetail extends VehicleSummary {
   sessions: VehicleCheck[]
+}
+
+export interface VehicleTrend {
+  points: TrendPoint[]
+  threshold: number
+  grey_zone: [number, number]
+  observation: string
+}
+
+export interface VehicleHistory {
+  vehicle: VehicleSummary
+  checks: VehicleCheck[]
+  tickets: TicketSummary[]
+  trend: VehicleTrend
 }
 
 export const triagePresentation: Record<Triage, { label: string; dot: string }> = {
