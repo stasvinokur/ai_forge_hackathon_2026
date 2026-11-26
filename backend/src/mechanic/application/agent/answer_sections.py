@@ -76,6 +76,7 @@ class CheckedSections(NamedTuple):
     evidence: tuple[Evidence, ...]
     unsupported: tuple[str, ...]
     unknown: tuple[str, ...]
+    has_uncited_steps: bool
 
     @property
     def ok(self) -> bool:
@@ -325,6 +326,7 @@ def check_sections(
     rejected: list[Evidence] = []
     unsupported = []
     removed = False
+    has_uncited_steps = False
     for name in type(fields).model_fields:
         value = getattr(fields, name)
         if value is None:
@@ -379,6 +381,8 @@ def check_sections(
                 ).unsupported
             ):
                 verified_steps.append({"text": part.text, "citations": citations})
+            else:
+                has_uncited_steps = True
         if verified_steps:
             sections[name] = {"steps": verified_steps}
         if verified:
@@ -393,4 +397,5 @@ def check_sections(
         sources.cited_evidence,
         tuple(dict.fromkeys(unsupported)),
         sources.unknown_chunk_ids,
+        has_uncited_steps,
     )

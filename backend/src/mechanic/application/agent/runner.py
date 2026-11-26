@@ -15,6 +15,7 @@ from mechanic.application.knowledge import (
     KnowledgeSearchPort,
     ManualPagePort,
 )
+from mechanic.application.parts import DraftPart, DraftParts, find_part
 from mechanic.application.ports import (
     DiagnosticsPort,
     LLMMessage,
@@ -43,12 +44,16 @@ from mechanic.domain.models import (
     Evidence,
     Role,
     TicketDraft,
+    TicketRequest,
     User,
     Vehicle,
     VerdictColor,
 )
 from mechanic.domain.norms import Norm
-from mechanic.domain.rules.applicability import ApplicabilityMatrix
+from mechanic.domain.parts import PartsKits
+from mechanic.domain.prices import normalize_designation
+from mechanic.domain.rules.answer_status import AnswerStatus, resolve_answer_status
+from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
 from mechanic.domain.rules.injection import sanitize_diagnosis, sanitize_external_text
 from mechanic.domain.rules.numbers import extract_quantities
 from mechanic.domain.rules.privacy import mask_sensitive_text
@@ -66,6 +71,7 @@ from mechanic.domain.rules.verifier import verify_answer
 from .answer_sections import (
     SIMPLIFIED_STEP_COUNT,
     SIMPLIFIED_STEP_LIMIT,
+    CheckedSections,
     check_sections,
     operation_excerpts,
     with_check_norms,
@@ -81,7 +87,6 @@ from .norm_conflicts import (
     sourced_norms,
 )
 from .operation import asks_about_operation, operation_rules, with_source_mode
-from .parts import find_part
 from .prompts import SYSTEM_PROMPT
 from .refusal import (
     FAULT_CODE,
@@ -175,6 +180,7 @@ class _Turn:
     check: CheckContext | None = None
     diagnosis_data: dict[str, JsonValue] | None = None
     low_relevance: bool = False
+    latest_search: tuple[Evidence, ...] = ()
     history_read: bool = False
     draft: TicketDraft | None = None
     rounds: int = 0
@@ -213,6 +219,7 @@ class Agent:
         thresholds: TriageThresholds,
         urgency_rules: Mapping[str, UrgencyRule],
         norms: Sequence[Norm] = (),
+        parts_kits: PartsKits | None = None,
         refusal_policy: RefusalPolicy | None = None,
         parts_search: PartsSearchPort | None = None,
         store: MechanicStore | None = None,
@@ -228,6 +235,7 @@ class Agent:
         self._thresholds = thresholds
         self._urgency_rules = urgency_rules
         self._norms = tuple(norms)
+        self._parts_kits = parts_kits or {}
         self._refusal_policy = refusal_policy or RefusalPolicy()
         self._parts_search = parts_search
         self._store = store
@@ -306,12 +314,15 @@ class Agent:
         )
 
     def _publish(self, turn: _Turn, event: AgentEvent) -> AgentEvent:
-        sections = event.data.get("sections") if event.event == "answer" else None
-        if isinstance(sections, dict) and (
-            refusal := self._numeric_engine_refusal(turn, answer_text(sections))
-        ):
-            return self._refusal_answer(turn, refusal)
-        return _with_parts_context(turn, event)
+        if event.event != "answer":
+            return event
+        sections = event.data["sections"]
+        assert isinstance(sections, dict)
+        if refusal := self._numeric_engine_refusal(turn, answer_text(sections)):
+            event = self._refusal_answer(turn, refusal)
+        else:
+            event = _with_parts_context(turn, event)
+        return _with_answer_status(turn, event)
 
     async def _run(
         self,
@@ -839,7 +850,6 @@ class Agent:
         expanded = " ".join((query, *dict.fromkeys(terms)))
         accepted = await self._find(turn, expanded, k=5)
         if not accepted:
-            turn.low_relevance = True
             return _ToolResult({"evidence": [], "message": LOW_RELEVANCE.message})
         turn.manual_quotes.update((item.chunk_id, item) for item in accepted)
         return _ToolResult([_evidence_for_prompt(item) for item in accepted])
@@ -883,15 +893,16 @@ class Agent:
         engine = turn.context.engine
         evidence = await self._knowledge.search(query, engine, k=k)
         allowed_docs = self._manuals_by_engine[engine]
-        accepted = tuple(
+        turn.latest_search = tuple(
             with_source_mode(item)
             for item in evidence
             if item.doc_id in allowed_docs and engine in item.engines
         )[:k]
-        if not self._refusal_policy.accepts_search(accepted):
+        if not self._refusal_policy.accepts_search(turn.latest_search):
+            turn.low_relevance = True
             return ()
-        turn.evidence.update((item.chunk_id, item) for item in accepted)
-        return accepted
+        turn.evidence.update((item.chunk_id, item) for item in turn.latest_search)
+        return turn.latest_search
 
     def _read_page(
         self, turn: _Turn, doc_id: str, pdf_page: int
@@ -933,8 +944,9 @@ class Agent:
             raise _ToolRejected(
                 "Проверьте ссылки и величины в черновике по руководству."
             )
+        kit = self._parts_kits.get((turn.context.engine, turn.diagnosis.anomaly_type or ""), ())
         spare_parts = supported_spare_parts(
-            args.spare_parts, verification.cited_evidence
+            args.spare_parts, verification.cited_evidence, kit=kit
         )
         request = build_ticket_request(
             turn.context.vehicle,
@@ -946,7 +958,14 @@ class Agent:
             conclusion=args.conclusion,
             operations=args.operations,
             spare_parts=spare_parts,
+            kit=kit,
             inspection_confirmed=turn.inspection_confirmed,
+        )
+        parts, evidence = self._draft_parts(
+            turn.context.engine, request, verification.cited_evidence
+        )
+        request = parts.select(
+            request, tuple(item.designation for item in parts.items if item.preselect)
         )
         turn.draft = TicketDraft(draft_id=str(uuid4()), payload=request)
         data: dict[str, JsonValue] = {"draft_id": turn.draft.draft_id}
@@ -960,9 +979,54 @@ class Agent:
                 AgentEvent(
                     "ticket_draft",
                     turn.draft.model_dump(mode="json"),
-                    verification.cited_evidence,
+                    evidence,
+                    draft_parts=parts,
                 ),
             ),
+        )
+
+    def _draft_parts(
+        self, engine: str, request: TicketRequest, evidence: tuple[Evidence, ...]
+    ) -> tuple[DraftParts, tuple[Evidence, ...]]:
+        parts = DraftParts.from_request(request, evidence)
+        applicability = check_applicability(
+            engine, request.anomaly_type, self._applicability
+        )
+        if applicability is None or not applicability.applicable:
+            return parts, evidence
+        by_designation = {normalize_designation(part.designation): part for part in parts.items}
+        by_chunk = {item.chunk_id: item for item in evidence}
+        for part in self._parts_kits.get((engine, request.anomaly_type), ()):
+            chunk = next(
+                (
+                    item
+                    for item in self._page_evidence(engine, part.doc_id, part.pdf_page)
+                    if item.chunk_id == part.chunk_id
+                ),
+                None,
+            )
+            if chunk is None or not supported_spare_parts(
+                (part.designation,), (chunk,), kit=(part,)
+            ):
+                continue
+            by_chunk.setdefault(chunk.chunk_id, chunk)
+            by_designation[normalize_designation(part.designation)] = DraftPart(
+                designation=part.designation,
+                name=part.name,
+                qty=part.qty,
+                manual=chunk.designation,
+                doc_id=chunk.doc_id,
+                pdf_page=part.pdf_page,
+                from_kit=True,
+                condition=part.condition,
+                preselect=part.preselect,
+            )
+        return (
+            DraftParts(
+                base_references=parts.base_references,
+                items=tuple(by_designation.values()),
+            ),
+            tuple(by_chunk.values()),
         )
 
     async def _fallback(self, turn: _Turn, question: str) -> AsyncIterator[AgentEvent]:
@@ -1014,6 +1078,8 @@ class Agent:
                 yield AgentEvent("tool_started", {"tool": "search_manual"})
                 fragments = await self._find(turn, " ".join(nodes), k=5)
                 excerpts = operation_excerpts(fragments, nodes=nodes)
+                if not excerpts:
+                    turn.low_relevance = True
 
         evidence = {
             item.chunk_id: item
@@ -1079,9 +1145,7 @@ class Agent:
                 and len(str(step["text"])) <= SIMPLIFIED_STEP_LIMIT
             ]
             result["steps"] = bounded_steps[:SIMPLIFIED_STEP_COUNT]
-        yield _with_simplified_notice(
-            _answer_event(answer, checked.evidence, sections=checked.sections)
-        )
+        yield _with_simplified_notice(_answer_event(answer, checked=checked))
 
     async def _fallback_reference(
         self, turn: _Turn, question: str
@@ -1214,9 +1278,7 @@ class Agent:
         ):
             yield self._refusal_answer(turn, refusal)
             return
-        event = _answer_event(
-            answer, verification.evidence, sections=verification.sections
-        )
+        event = _answer_event(answer, checked=verification)
         if not turn.diagnostic:
             parameter = requested_bearing_parameter(turn.question)
             norms = [norm for norm in norms if norm.parameter == parameter]
@@ -1265,7 +1327,7 @@ def _requests_draft(question: str) -> bool:
 
 
 def _with_parts_context(turn: _Turn, event: AgentEvent) -> AgentEvent:
-    if event.event != "answer" or not turn.parts_citations:
+    if not turn.parts_citations:
         return event
     citations = event.data["citations"]
     assert isinstance(citations, list)
@@ -1283,6 +1345,56 @@ def _with_parts_context(turn: _Turn, event: AgentEvent) -> AgentEvent:
     if turn.parts_unavailable:
         data["parts_search_notice"] = _PARTS_UNAVAILABLE
     return replace(event, data=data)
+
+
+def _with_answer_status(turn: _Turn, event: AgentEvent) -> AgentEvent:
+    sections = event.data["sections"]
+    reason = event.data["refusal_reason"]
+    assert isinstance(sections, dict)
+    assert reason is None or isinstance(reason, str)
+    has_manual_citations = bool(event.data["citations"])
+    step_sections = (sections.get("checks"), sections.get("repair"))
+    status = resolve_answer_status(
+        refusal_reason=reason,
+        search_failed=turn.low_relevance and not has_manual_citations,
+        has_norms_conflict=bool(event.data.get("norms_conflict")),
+        diagnostic=event.data["kind"] == "diagnostic",
+        has_manual_citations=has_manual_citations,
+        has_steps=any(
+            section.get("steps") if isinstance(section, dict) else section
+            for section in step_sections
+        ),
+        has_uncited_steps=event.has_uncited_steps,
+        removed_numbers=event.removed_numbers,
+    )
+    nearest = (
+        _nearest_fragments(turn.latest_search)
+        if status == AnswerStatus.NOT_FOUND
+        else []
+    )
+    return replace(event, data={**event.data, "status": status, "nearest": nearest})
+
+
+def _nearest_fragments(evidence: Sequence[Evidence]) -> list[JsonValue]:
+    nearest: list[JsonValue] = []
+    for item in evidence:
+        excerpt = item.text[:160]
+        # Выдержка остаётся дословной в SSE и после маскирования истории.
+        if not mask_sensitive_text(item.text).startswith(excerpt) or (
+            mask_sensitive_text(excerpt) != excerpt
+        ):
+            continue
+        nearest.append(
+            {
+                "designation": item.designation,
+                "pdf_page": item.pdf_pages[0],
+                "doc_id": item.doc_id,
+                "excerpt": excerpt,
+            }
+        )
+        if len(nearest) == 3:
+            break
+    return nearest
 
 
 def _parse_call(call: LLMToolCall, turn: _Turn) -> ToolArgs:
@@ -1385,18 +1497,20 @@ def _answer_event(
     evidence: Sequence[Evidence] = (),
     *,
     refusal: Refusal | None = None,
-    sections: dict[str, JsonValue] | None = None,
+    checked: CheckedSections | None = None,
 ) -> AgentEvent:
     return AgentEvent(
         "answer",
         {
             "kind": answer.kind,
-            "sections": {**sections}
-            if sections is not None
+            "sections": {**checked.sections}
+            if checked is not None
             else answer.sections.model_dump(exclude_none=True),
-            "citations": evidence_citations(evidence),
+            "citations": evidence_citations(checked.evidence if checked else evidence),
             "refusal_reason": refusal.reason if refusal else None,
         },
+        removed_numbers=bool(checked and checked.unsupported),
+        has_uncited_steps=bool(checked and checked.has_uncited_steps),
     )
 
 

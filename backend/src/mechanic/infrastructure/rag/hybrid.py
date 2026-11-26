@@ -100,6 +100,7 @@ class HybridSearch:
         self, index_dir: Path, manuals_path: Path, embedder: OllamaEmbeddings
     ) -> None:
         chunks = read_chunks(index_dir / "chunks.jsonl")
+        self._chunk_count = len(chunks)
         with manuals_path.open(encoding="utf-8") as file:
             manuals: list[_Manual] = yaml.safe_load(file)["manuals"]
         self._designations = {
@@ -123,6 +124,10 @@ class HybridSearch:
                 "Векторный индекс отсутствует. Используется только BM25. "
                 "Запустите make index-embeddings."
             )
+
+    @property
+    def chunk_count(self) -> int:
+        return self._chunk_count
 
     async def _vector_rank(
         self, query: str, chunks: Sequence[ChunkRecord]

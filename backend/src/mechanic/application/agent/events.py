@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import JsonValue
 
+from mechanic.application.parts import DraftParts
 from mechanic.application.records import CheckContext
 from mechanic.domain.models import (
     AnomalyCode,
@@ -60,16 +61,18 @@ class AgentEvent:
     injection_warning: {message}. Выдаётся следом за verdict при срабатывании щита ML.
     parts_offers: {designation, offers: [{title, url, domain, snippet}]}.
         Результаты необязательного поиска в интернете.
-    answer: {kind, sections, citations, refusal_reason}. sections содержит answer
+    answer: {kind, sections, citations, refusal_reason, status, nearest}. sections содержит answer
         для direct либо observations, hypotheses, checks, repair, limitations для
         diagnostic. Источники показываются перед limitations. Каждый элемент
         citations содержит {designation, pdf_page, doc_id, chunk_id}; refusal_reason
         равен null либо коду причины отказа. При разночтении нормативов
         norms_conflict содержит строки {value, unit, designation, pdf_page, condition}.
+        При not_found nearest содержит до трёх строк {designation, pdf_page, doc_id, excerpt}.
         При недоступности поиска parts_search_notice содержит сообщение для механика.
     ticket_draft: {draft_id, payload, state}. payload соответствует TicketRequest.
         cited_evidence хранит фрагменты для проверки заявки перед отправкой и
-        остаётся внутри приложения. Сценарий чата добавляет в data ревизию и срочность.
+        остаётся внутри приложения. Сценарий чата добавляет в data ревизию,
+        срочность, references_ui и parts_ui.
     error: {message}. Выдаётся при ошибке внешнего сервиса или исчерпании раундов.
     done: {rounds, usage: {prompt, completion, cached_tokens, cost}}. cost — строка
         с суммой в USD либо null. Последнее событие, в том числе после error.
@@ -91,6 +94,9 @@ class AgentEvent:
     cited_evidence: tuple[Evidence, ...] = ()
     check: CheckContext | None = None
     error_detail: str | None = None
+    removed_numbers: bool = False
+    has_uncited_steps: bool = False
+    draft_parts: DraftParts | None = None
 
 
 def evidence_citations(evidence: Sequence[Evidence]) -> list[JsonValue]:
