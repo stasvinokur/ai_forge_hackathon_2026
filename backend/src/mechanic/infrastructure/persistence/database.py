@@ -9,7 +9,7 @@ from time import monotonic, sleep
 
 from pydantic import JsonValue
 
-from mechanic.infrastructure.persistence.privacy import mask_question
+from mechanic.domain.rules.privacy import mask_sensitive_text
 
 _BUSY_TIMEOUT_SECONDS = 5
 
@@ -198,7 +198,7 @@ class Database:
             current_version = conn.execute("PRAGMA user_version").fetchone()[0]
             if not 0 <= current_version <= len(_MIGRATIONS):
                 raise RuntimeError("Версия схемы SQLite не поддерживается.")
-            conn.create_function("mask_question", 1, mask_question, deterministic=True)
+            conn.create_function("mask_question", 1, mask_sensitive_text, deterministic=True)
             for version, statements in enumerate(
                 _MIGRATIONS[current_version:], current_version + 1
             ):

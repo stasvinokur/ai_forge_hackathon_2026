@@ -19,8 +19,8 @@ from mechanic.application.records import (
     answer_text,
 )
 from mechanic.domain.models import Diagnosis, Evidence, TicketDraft, TicketRequest
+from mechanic.domain.rules.privacy import mask_sensitive_text
 from mechanic.infrastructure.persistence.database import Database, append_audit
-from mechanic.infrastructure.persistence.privacy import mask_question
 
 _EVIDENCE = TypeAdapter(tuple[Evidence, ...])
 _INSPECTION_SQL = """
@@ -36,6 +36,21 @@ _DRAFT_SQL = """
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _mask_answer(value: JsonValue) -> JsonValue:
+    if isinstance(value, str):
+        return mask_sensitive_text(value)
+    if isinstance(value, list):
+        return [_mask_answer(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: item
+            if key in {"doc_id", "chunk_id", "designation"}
+            else _mask_answer(item)
+            for key, item in value.items()
+        }
+    return value
 
 
 def _content_hash(payload: TicketRequest) -> str:
@@ -97,7 +112,7 @@ class SQLiteMechanicStore:
         answer: dict[str, JsonValue] | None,
         details: Mapping[str, JsonValue],
     ) -> None:
-        question = mask_question(question)
+        question = mask_sensitive_text(question)
         with self._database.connect() as conn:
             audit_id = append_audit(
                 conn,
@@ -113,7 +128,7 @@ class SQLiteMechanicStore:
             )
             messages: list[tuple[str, JsonValue]] = [("user", question)]
             if answer is not None:
-                messages.append(("assistant", answer))
+                messages.append(("assistant", _mask_answer(answer)))
             conn.executemany(
                 """
                 INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content)

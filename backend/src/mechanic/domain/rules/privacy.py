@@ -1,4 +1,4 @@
-"""Маскирование чувствительных значений перед сохранением вопроса."""
+"""Маскирование чувствительных значений в текстах переписки."""
 
 import re
 
@@ -20,7 +20,7 @@ _SENSITIVE = re.compile(
     r"|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+)\b"
     r"|(?<!\w)(?:(?:\+\d{1,3}|[78])[ \u00a0.-]*)?"
     r"(?:\(\d{3}\)[ \u00a0.-]*|\d{3}[ \u00a0.-]+)"
-    r"\d{3}[ \u00a0.-]*\d{2}[ \u00a0.-]*\d{2}(?!\w)"
+    r"\d{3}[ \u00a0.-]*\d{2}[ \u00a0.-]*\d{2}(?!\w|[-‐‑–—][a-zа-яёА-ЯЁA-Z])"
     r"|(?<!\w)\+\d(?:[ \u00a0-]?\d){9,14}(?!\w)"
     r"|(?<![\w-])\d{4}(?:[ \u00a0-]\d{4}){2}[ \u00a0-]\d{1,4}(?:[ \u00a0-]\d{1,3})?(?!\w)"
     r"|(?<![\w-])\d{4}[ \u00a0-]\d{6}[ \u00a0-]\d{5}(?!\w)"
@@ -30,6 +30,6 @@ _SENSITIVE = re.compile(
 )
 
 
-def mask_question(question: str) -> str:
-    labeled = _LABELED_VALUE.sub(r"\g<label>" + _MASK, question)
+def mask_sensitive_text(text: str) -> str:
+    labeled = _LABELED_VALUE.sub(r"\g<label>" + _MASK, text)
     return _SENSITIVE.sub(_MASK, labeled)
