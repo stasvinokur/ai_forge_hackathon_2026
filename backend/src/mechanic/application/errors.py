@@ -27,3 +27,10 @@ class InvalidCredentials(ValueError):
 
 class AuthUnavailable(RuntimeError):
     """Вход недоступен без настроенного издателя сессий."""
+
+
+class DraftConflict(ValueError):
+    """Ревизия устарела или отправка заявки по проверке уже начата."""
+
+
+UNKNOWN_TICKET_MESSAGE = "Результат отправки неизвестен, проверьте в ТОиР"

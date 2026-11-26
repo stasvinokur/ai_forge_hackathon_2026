@@ -119,6 +119,7 @@ def validate_ticket_request(
     urgency_rules: Mapping[str, UrgencyRule],
     cited_evidence: Sequence[Evidence],
     inspection_confirmed: bool = False,
+    urgency_override: Urgency | None = None,
 ) -> None:
     """Проверяет данные сохранённого черновика перед отправкой."""
     code = _eligible_code(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
@@ -129,9 +130,12 @@ def validate_ticket_request(
         raise TicketPolicyError("Заявка относится к другой машине или проверке.")
     if request.anomaly_type != code:
         raise TicketPolicyError("Код в заявке не совпадает с кодом в проверке.")
-    if request.urgency != recommend_urgency(code, urgency_rules).urgency:
+    expected_urgency = (
+        urgency_override or recommend_urgency(code, urgency_rules).urgency
+    )
+    if request.urgency != expected_urgency:
         raise TicketPolicyError(
-            "Срочность заявки не совпадает со срочностью для этого кода."
+            "Срочность заявки не совпадает с согласованной срочностью черновика."
         )
     _validate_sources(request, vehicle.engine_model, cited_evidence)
 
@@ -186,7 +190,7 @@ def _contains_designation(text: str, pattern: re.Pattern[str]) -> bool:
     )
 
 
-def transition_ticket(draft: TicketDraft, state: TicketState) -> TicketDraft:
+def transition_ticket[Draft: TicketDraft](draft: Draft, state: TicketState) -> Draft:
     """Применяет очередной переход к неизменяемому снимку черновика."""
     if state not in _TRANSITIONS.get(draft.state, frozenset()):
         raise TicketPolicyError("Заявку нельзя перевести в выбранное состояние.")

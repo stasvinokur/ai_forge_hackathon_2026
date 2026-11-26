@@ -1,7 +1,5 @@
 """Хранение пользователей, согласий и событий аудита в SQLite."""
 
-import json
-import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
@@ -9,20 +7,7 @@ from pydantic import JsonValue, SecretStr
 
 from mechanic.application.ports import PasswordHasher
 from mechanic.domain.models import Role, User
-from mechanic.infrastructure.persistence.database import Database
-
-
-def _append_audit(
-    conn: sqlite3.Connection,
-    ts: str,
-    login: str,
-    event: str,
-    details: Mapping[str, JsonValue],
-) -> None:
-    conn.execute(
-        "INSERT INTO audit_log (ts, login, event, details) VALUES (?, ?, ?, ?)",
-        (ts, login, event, json.dumps(dict(details), ensure_ascii=False)),
-    )
+from mechanic.infrastructure.persistence.database import Database, append_audit
 
 
 class SQLiteAuthStore:
@@ -55,7 +40,7 @@ class SQLiteAuthStore:
                         "UPDATE users SET password_hash = ?, disabled = 0 WHERE login = ?",
                         (hasher.hash(secret), user.login),
                     )
-                    _append_audit(
+                    append_audit(
                         conn,
                         datetime.now(UTC).isoformat(),
                         user.login,
@@ -106,8 +91,8 @@ class SQLiteAuthStore:
                 (login, ts),
             )
             if inserted.rowcount == 1:
-                _append_audit(conn, ts, login, "consent_granted", {})
+                append_audit(conn, ts, login, "consent_granted", {})
 
     def append(self, login: str, event: str, details: Mapping[str, JsonValue]) -> None:
         with self._database.connect() as conn:
-            _append_audit(conn, datetime.now(UTC).isoformat(), login, event, details)
+            append_audit(conn, datetime.now(UTC).isoformat(), login, event, details)

@@ -1,13 +1,14 @@
 """Чтение предметных справочников YAML."""
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, StrictBool, TypeAdapter, model_validator
+from pydantic import BaseModel, StrictBool, TypeAdapter
 
 from mechanic.application.knowledge import FaultTerms
 from mechanic.domain.models import AnomalyCode, ManualPage, NonEmptyText
+from mechanic.domain.norms import Norm
 from mechanic.domain.rules.applicability import Applicability, ApplicabilityMatrix
 from mechanic.domain.rules.ticket_policy import UrgencyRule
 from mechanic.domain.rules.triage import TriageThresholds
@@ -25,35 +26,6 @@ class _DocumentedApplicability(BaseModel, extra="forbid"):
 class _UnknownApplicability(BaseModel, extra="forbid"):
     applicable: Literal["unknown"]
     reason: NonEmptyText
-
-
-type _NormLimit = Annotated[float, Field(ge=0, allow_inf_nan=False)]
-
-
-class NormRange(BaseModel, extra="forbid", frozen=True):
-    min: _NormLimit
-    max: _NormLimit | None = None
-
-    @model_validator(mode="after")
-    def _validate_bounds(self) -> NormRange:
-        if self.max is not None and self.min > self.max:
-            raise ValueError("Минимум норматива больше максимума.")
-        return self
-
-
-class NormTolerance(BaseModel, extra="forbid", frozen=True):
-    nominal: _NormLimit
-    tolerance: _NormLimit
-
-
-class Norm(BaseModel, extra="forbid", frozen=True):
-    parameter: NonEmptyText
-    engine: NonEmptyText
-    value: NormRange | NormTolerance
-    unit: Literal["Н·м", "°", "кПа"]
-    conditions: NonEmptyText
-    ref: ManualPage
-    quote: NonEmptyText
 
 
 def _read_yaml(path: Path) -> object:

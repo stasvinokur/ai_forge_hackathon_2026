@@ -1,0 +1,367 @@
+"""История чата, жизненный цикл заявки и журнал в SQLite."""
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+
+from pydantic import JsonValue, TypeAdapter
+
+from mechanic.application.errors import UNKNOWN_TICKET_MESSAGE, DraftConflict, NotFound
+from mechanic.application.records import (
+    AuditEntry,
+    StoredDraft,
+    StoredMessage,
+    StoredTicket,
+)
+from mechanic.domain.models import Diagnosis, Evidence, TicketDraft, TicketRequest
+from mechanic.infrastructure.persistence.database import Database, append_audit
+
+_EVIDENCE = TypeAdapter(tuple[Evidence, ...])
+_INSPECTION_SQL = """
+    SELECT 1 FROM audit_log WHERE event = 'inspection_confirmed'
+      AND json_extract(details, '$.vehicle_id') = ?
+      AND json_extract(details, '$.session_id') = ?
+"""
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _content_hash(payload: TicketRequest) -> str:
+    canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True)
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _draft_details(draft: StoredDraft) -> dict[str, JsonValue]:
+    return {
+        "draft_id": draft.draft_id,
+        "vehicle_id": draft.payload.vehicle_id,
+        "session_id": draft.payload.session_id,
+        "revision": draft.revision,
+        "state": draft.state,
+        "recommended_urgency": draft.recommended_urgency,
+        "urgency_override": draft.urgency_override,
+        "urgency": draft.payload.urgency,
+        "ticket_id": draft.ticket_id,
+        "message": draft.message,
+    }
+
+
+class SQLiteMechanicStore:
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def record_turn(
+        self,
+        login: str,
+        vehicle_id: str,
+        session_id: str | None,
+        question: str,
+        answer: dict[str, JsonValue] | None,
+        details: Mapping[str, JsonValue],
+    ) -> None:
+        with self._database.connect() as conn:
+            audit_id = append_audit(
+                conn,
+                _utc_now(),
+                login,
+                "agent_turn",
+                {
+                    **details,
+                    "vehicle_id": vehicle_id,
+                    "session_id": session_id,
+                    "question": question,
+                },
+            )
+            messages: list[tuple[str, JsonValue]] = [("user", question)]
+            if answer is not None:
+                messages.append(("assistant", answer))
+            conn.executemany(
+                """
+                INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    (
+                        audit_id,
+                        vehicle_id,
+                        session_id,
+                        role,
+                        json.dumps(content, ensure_ascii=False),
+                    )
+                    for role, content in messages
+                ),
+            )
+
+    def list_messages(
+        self, vehicle_id: str, session_id: str | None
+    ) -> tuple[StoredMessage, ...]:
+        with self._database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.role, m.content, a.ts FROM chat_messages AS m
+                JOIN audit_log AS a ON a.id = m.audit_id
+                WHERE m.vehicle_id = ? AND m.session_id IS ?
+                ORDER BY m.id
+                """,
+                (vehicle_id, session_id),
+            ).fetchall()
+        messages: list[StoredMessage] = []
+        for role, encoded, ts in rows:
+            content = json.loads(encoded)
+            if role == "user":
+                messages.append(StoredMessage(role="user", text=content, created_at=ts))
+            else:
+                messages.append(
+                    StoredMessage(
+                        role="agent",
+                        text="\n\n".join(content["sections"].values()),
+                        answer=content,
+                        created_at=ts,
+                    )
+                )
+        return tuple(messages)
+
+    def has_confirmed_inspection(self, vehicle_id: str, session_id: str) -> bool:
+        with self._database.connect() as conn:
+            return (
+                conn.execute(_INSPECTION_SQL, (vehicle_id, session_id)).fetchone()
+                is not None
+            )
+
+    def record_inspection(self, login: str, diagnosis: Diagnosis) -> None:
+        with self._database.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            key = (diagnosis.vehicle_id, diagnosis.session_id)
+            if conn.execute(_INSPECTION_SQL, key).fetchone() is None:
+                append_audit(
+                    conn,
+                    _utc_now(),
+                    login,
+                    "inspection_confirmed",
+                    {
+                        "vehicle_id": diagnosis.vehicle_id,
+                        "session_id": diagnosis.session_id,
+                        "anomaly_type": diagnosis.anomaly_type,
+                    },
+                )
+
+    def save_draft(
+        self,
+        draft: TicketDraft,
+        *,
+        login: str,
+        inspection_confirmed: bool,
+        cited_evidence: tuple[Evidence, ...],
+    ) -> StoredDraft:
+        saved = StoredDraft(
+            draft_id=draft.draft_id,
+            payload=draft.payload,
+            revision=1,
+            content_hash=_content_hash(draft.payload),
+            cited_evidence=cited_evidence,
+            inspection_confirmed=inspection_confirmed,
+            recommended_urgency=draft.payload.urgency,
+            urgency_override=None,
+            created_by=login,
+        )
+        with self._database.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ticket_drafts (
+                    draft_id, session_id, state, revision, content_hash, payload, evidence,
+                    inspection_confirmed, recommended_urgency, created_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    saved.draft_id,
+                    saved.payload.session_id,
+                    saved.state,
+                    saved.revision,
+                    saved.content_hash,
+                    saved.payload.model_dump_json(),
+                    _EVIDENCE.dump_json(saved.cited_evidence).decode("utf-8"),
+                    saved.inspection_confirmed,
+                    saved.recommended_urgency,
+                    login,
+                    _utc_now(),
+                ),
+            )
+        return saved
+
+    def get_draft(self, draft_id: str) -> StoredDraft:
+        with self._database.connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """
+                SELECT d.*, t.ticket_id FROM ticket_drafts AS d
+                LEFT JOIN tickets AS t ON t.draft_id = d.draft_id
+                WHERE d.draft_id = ?
+                """,
+                (draft_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFound("Черновик заявки не найден.")
+        data = dict(row)
+        data["payload"] = TicketRequest.model_validate_json(data["payload"])
+        data["cited_evidence"] = _EVIDENCE.validate_json(data["evidence"])
+        return StoredDraft.model_validate(data)
+
+    def revise_draft(self, draft: StoredDraft, *, login: str) -> StoredDraft:
+        saved = draft.model_copy(update={"content_hash": _content_hash(draft.payload)})
+        with self._database.connect() as conn:
+            updated = conn.execute(
+                """
+                UPDATE ticket_drafts SET state = 'draft', revision = ?, content_hash = ?,
+                    payload = ?, urgency_override = ?, message = NULL, sending_at = NULL
+                WHERE draft_id = ? AND revision = ?
+                  AND state IN ('draft', 'approved', 'failed')
+                """,
+                (
+                    saved.revision,
+                    saved.content_hash,
+                    saved.payload.model_dump_json(),
+                    saved.urgency_override,
+                    saved.draft_id,
+                    saved.revision - 1,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise DraftConflict(
+                    "Черновик изменился или уже отправляется. Обновите карточку."
+                )
+            append_audit(
+                conn, _utc_now(), login, "draft_updated", _draft_details(saved)
+            )
+        return saved
+
+    def start_sending(self, draft: StoredDraft, *, login: str) -> bool:
+        ts = _utc_now()
+        with self._database.connect() as conn:
+            try:
+                updated = conn.execute(
+                    """
+                    UPDATE ticket_drafts SET state = 'sending', sending_at = ?
+                    WHERE draft_id = ? AND revision = ? AND content_hash = ?
+                      AND state IN ('draft', 'approved')
+                    """,
+                    (ts, draft.draft_id, draft.revision, draft.content_hash),
+                )
+            except sqlite3.IntegrityError as error:
+                # Единственный изменяемый уникальный ключ — резерв по session_id.
+                if error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                    return False
+                raise
+            if updated.rowcount != 1:
+                return False
+            append_audit(conn, ts, login, "ticket_sending", _draft_details(draft))
+        return True
+
+    def finish_sending(self, draft: StoredDraft, *, login: str) -> None:
+        ts = _utc_now()
+        with self._database.connect() as conn:
+            updated = conn.execute(
+                """
+                UPDATE ticket_drafts SET state = ?, message = ?
+                WHERE draft_id = ? AND revision = ? AND state = 'sending'
+                """,
+                (draft.state, draft.message, draft.draft_id, draft.revision),
+            )
+            if updated.rowcount != 1:
+                raise DraftConflict("Состояние отправки заявки изменилось.")
+            if draft.ticket_id is not None:
+                conn.execute(
+                    """
+                    INSERT INTO tickets (session_id, draft_id, ticket_id, vehicle_id,
+                        payload, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        draft.payload.session_id,
+                        draft.draft_id,
+                        draft.ticket_id,
+                        draft.payload.vehicle_id,
+                        draft.payload.model_dump_json(),
+                        login,
+                        ts,
+                    ),
+                )
+            append_audit(
+                conn, ts, login, f"ticket_{draft.state}", _draft_details(draft)
+            )
+
+    def recover_stale_sending(self) -> None:
+        now = datetime.now(UTC)
+        cutoff = (now - timedelta(minutes=2)).isoformat()
+        with self._database.connect() as conn:
+            rows = conn.execute(
+                """
+                UPDATE ticket_drafts SET state = 'unknown', message = ?
+                WHERE state = 'sending' AND sending_at < ?
+                RETURNING draft_id, revision, session_id, json_extract(payload, '$.vehicle_id')
+                """,
+                (UNKNOWN_TICKET_MESSAGE, cutoff),
+            ).fetchall()
+            for draft_id, revision, session_id, vehicle_id in rows:
+                append_audit(
+                    conn,
+                    now.isoformat(),
+                    "system",
+                    "ticket_unknown",
+                    {
+                        "draft_id": draft_id,
+                        "revision": revision,
+                        "vehicle_id": vehicle_id,
+                        "session_id": session_id,
+                        "state": "unknown",
+                        "message": UNKNOWN_TICKET_MESSAGE,
+                        "reason": "Отправка не завершилась за две минуты.",
+                    },
+                )
+
+    def list_tickets(self, vehicle_id: str | None = None) -> tuple[StoredTicket, ...]:
+        sql = "SELECT ticket_id, draft_id, payload, created_by, created_at FROM tickets"
+        if vehicle_id is not None:
+            sql += " WHERE vehicle_id = ?"
+        with self._database.connect() as conn:
+            rows = conn.execute(
+                sql + " ORDER BY created_at DESC, session_id",
+                () if vehicle_id is None else (vehicle_id,),
+            ).fetchall()
+        return tuple(
+            StoredTicket(
+                ticket_id=ticket_id,
+                draft_id=draft_id,
+                payload=TicketRequest.model_validate_json(payload),
+                created_by=created_by,
+                created_at=created_at,
+            )
+            for ticket_id, draft_id, payload, created_by, created_at in rows
+        )
+
+    def list_audit(self, *, limit: int) -> tuple[AuditEntry, ...]:
+        with self._database.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.id, a.ts, a.login, a.event,
+                    CASE WHEN t.ticket_id IS NULL THEN a.details
+                         ELSE json_set(a.details, '$.ticket_id', t.ticket_id) END
+                FROM audit_log AS a
+                LEFT JOIN tickets AS t
+                    ON a.event = 'agent_turn' AND t.draft_id = json_extract(a.details, '$.draft_id')
+                ORDER BY a.id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return tuple(
+            AuditEntry(
+                id=entry_id,
+                ts=ts,
+                login=login,
+                event=event,
+                details=json.loads(details),
+            )
+            for entry_id, ts, login, event, details in rows
+        )

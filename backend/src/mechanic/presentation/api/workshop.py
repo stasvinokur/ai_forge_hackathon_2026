@@ -1,0 +1,240 @@
+"""HTTP API диагностики, чата, руководств, заявок и парка."""
+
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from typing import Annotated, Any, cast
+
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from sse_starlette import EventSourceResponse, JSONServerSentEvent
+
+from mechanic.application.ports import PageRendererPort
+from mechanic.application.use_cases.mechanic import (
+    MechanicService,
+    TicketConfirmation,
+    TicketDraftView,
+)
+from mechanic.domain.models import NonEmptyText, Role, User
+from mechanic.domain.rules.triage import TriageStatus
+from mechanic.presentation.api.auth import AuthErrorResponse, require_role
+from mechanic.presentation.api.schemas import (
+    AuditRecord,
+    ChatMessage,
+    ChatRequest,
+    CheckSelection,
+    DraftRevision,
+    DraftUpdate,
+    FleetCounts,
+    FleetResponse,
+    FleetVehicle,
+    InspectionConfirmation,
+    Session,
+    TicketSummary,
+    VehicleDetail,
+    VehicleHistoryResponse,
+    VehicleSummary,
+)
+
+_mechanic = Depends(require_role(Role.MECHANIC))
+type OpenAPIResponses = dict[int | str, dict[str, Any]]
+
+_errors: OpenAPIResponses = {
+    401: {"model": AuthErrorResponse, "description": "Требуется вход"},
+    403: {"model": AuthErrorResponse, "description": "Требуется согласие или доступ"},
+    422: {"model": AuthErrorResponse, "description": "Некорректные данные запроса"},
+}
+_not_found: OpenAPIResponses = {
+    404: {"model": AuthErrorResponse, "description": "Не найдено"}
+}
+_conflict: OpenAPIResponses = {
+    409: {"model": AuthErrorResponse, "description": "Конфликт состояния заявки"}
+}
+_external_error: OpenAPIResponses = {
+    502: {"model": AuthErrorResponse, "description": "Ошибка внешнего сервиса"}
+}
+router = APIRouter(prefix="/api", dependencies=[_mechanic], responses=_errors)
+chief_router = APIRouter(
+    prefix="/api",
+    dependencies=[Depends(require_role(Role.CHIEF))],
+    responses=_errors,
+)
+
+MechanicUser = Annotated[User, _mechanic]
+
+
+def _get_service(request: Request) -> MechanicService:
+    return cast(MechanicService, request.app.state.mechanic)
+
+
+def _get_renderer(request: Request) -> PageRendererPort:
+    return cast(PageRendererPort, request.app.state.page_renderer)
+
+
+Service = Annotated[MechanicService, Depends(_get_service)]
+Renderer = Annotated[PageRendererPort, Depends(_get_renderer)]
+
+
+@router.get("/vehicles", summary="Машины и последние проверки")
+def vehicles(service: Service) -> list[VehicleSummary]:
+    return [
+        VehicleSummary.from_vehicle(item.vehicle, item.triage.status)
+        for item in service.fleet_overview().vehicles
+    ]
+
+
+@router.get("/vehicles/{vehicle_id}", summary="Карточка машины", responses=_not_found)
+def vehicle_detail(vehicle_id: str, service: Service) -> VehicleDetail:
+    history = service.vehicle_history(vehicle_id)
+    summary = VehicleSummary.from_vehicle(history.vehicle, history.triage)
+    return VehicleDetail(
+        **summary.model_dump(),
+        sessions=tuple(Session.from_check(check) for check in history.checks),
+    )
+
+
+@router.get(
+    "/vehicles/{vehicle_id}/history", summary="История машины", responses=_not_found
+)
+def vehicle_history(vehicle_id: str, service: Service) -> VehicleHistoryResponse:
+    return VehicleHistoryResponse.from_history(service.vehicle_history(vehicle_id))
+
+
+@router.post(
+    "/chat",
+    summary="Чат с агентом",
+    response_class=EventSourceResponse,
+    responses={
+        200: {
+            "description": "Поток событий SSE",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+    },
+)
+async def chat(
+    body: ChatRequest, user: MechanicUser, service: Service
+) -> EventSourceResponse:
+    async def stream() -> AsyncIterator[JSONServerSentEvent]:
+        async with aclosing(
+            service.ask_question(
+                user=user,
+                vehicle_id=body.vehicle_id,
+                session_id=body.session_id,
+                question=body.message,
+                draft_requested=body.draft_requested,
+            )
+        ) as events:
+            async for event in events:
+                yield JSONServerSentEvent(event.data, event=event.event)
+
+    return EventSourceResponse(stream())
+
+
+@router.get(
+    "/chat/{vehicle_id}/messages",
+    summary="История сообщений",
+    response_model_exclude_unset=True,
+    responses=_not_found,
+)
+def chat_messages(
+    vehicle_id: str, service: Service, session_id: NonEmptyText | None = None
+) -> list[ChatMessage]:
+    return [
+        ChatMessage.model_validate(message.model_dump(exclude_unset=True))
+        for message in service.chat_messages(vehicle_id, session_id)
+    ]
+
+
+@router.post(
+    "/inspection/confirm",
+    summary="Подтвердить дефект по результатам осмотра",
+    responses=_not_found | _external_error,
+)
+async def confirm_inspection(
+    body: CheckSelection, user: MechanicUser, service: Service
+) -> InspectionConfirmation:
+    await service.confirm_inspection(
+        user=user, vehicle_id=body.vehicle_id, session_id=body.session_id
+    )
+    return InspectionConfirmation(inspection_confirmed=True)
+
+
+@router.patch(
+    "/tickets/drafts/{draft_id}",
+    summary="Изменить срочность черновика",
+    responses=_not_found | _conflict,
+)
+def update_draft(
+    draft_id: str, body: DraftUpdate, user: MechanicUser, service: Service
+) -> TicketDraftView:
+    draft = service.update_draft(
+        draft_id, body.revision, user=user, urgency_override=body.urgency_override
+    )
+    return service.draft_view(draft)
+
+
+@router.post(
+    "/tickets/drafts/{draft_id}/confirm",
+    summary="Подтвердить отправку заявки",
+    responses=_not_found | _conflict | _external_error,
+)
+async def confirm_ticket(
+    draft_id: str, body: DraftRevision, user: MechanicUser, service: Service
+) -> TicketConfirmation:
+    return await service.confirm_ticket(draft_id, body.revision, user=user)
+
+
+@router.get("/tickets", summary="Отправленные заявки")
+def tickets(
+    service: Service, vehicle_id: NonEmptyText | None = None
+) -> list[TicketSummary]:
+    return [
+        TicketSummary.from_ticket(ticket) for ticket in service.list_tickets(vehicle_id)
+    ]
+
+
+@router.get(
+    "/pages/{doc_id}/{pdf_page}.png",
+    summary="Изображение страницы руководства",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}
+        },
+        **_not_found,
+        **_external_error,
+    },
+)
+def page_png(
+    doc_id: str,
+    pdf_page: Annotated[int, Path(ge=1)],
+    renderer: Renderer,
+    highlight: str | None = None,
+) -> Response:
+    return Response(
+        renderer.render(doc_id, pdf_page, highlight), media_type="image/png"
+    )
+
+
+@chief_router.get("/fleet", summary="Сводка по парку")
+def fleet(service: Service, engine_model: NonEmptyText | None = None) -> FleetResponse:
+    overview = service.fleet_overview(engine_model=engine_model)
+    return FleetResponse(
+        counts=FleetCounts.model_validate(overview.counts),
+        vehicles=tuple(
+            FleetVehicle(
+                **VehicleSummary.from_vehicle(
+                    item.vehicle, item.triage.status
+                ).model_dump(),
+                reason=item.triage.reason,
+                repeat_codes=item.repeat_codes,
+                has_ticket=item.triage.status == TriageStatus.IN_REPAIR,
+            )
+            for item in overview.vehicles
+        ),
+    )
+
+
+@chief_router.get("/audit", summary="Журнал аудита")
+def audit(
+    service: Service, limit: Annotated[int, Query(ge=1)] = 100
+) -> list[AuditRecord]:
+    return [AuditRecord.from_entry(entry) for entry in service.audit_list(limit=limit)]

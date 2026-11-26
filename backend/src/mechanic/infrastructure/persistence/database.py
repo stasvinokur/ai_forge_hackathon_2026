@@ -1,10 +1,13 @@
 """Подключения и последовательные миграции SQLite."""
 
+import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 from time import monotonic, sleep
+
+from pydantic import JsonValue
 
 _BUSY_TIMEOUT_SECONDS = 5
 
@@ -40,6 +43,77 @@ _MIGRATIONS = (
         CHECK (disabled IN (0, 1))
         """,
     ),
+    (
+        """
+        CREATE TABLE chat_messages (
+            id INTEGER PRIMARY KEY,
+            audit_id INTEGER NOT NULL REFERENCES audit_log (id),
+            vehicle_id TEXT NOT NULL,
+            session_id TEXT,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            content TEXT NOT NULL CHECK (json_valid(content)),
+            UNIQUE (audit_id, role)
+        )
+        """,
+        "CREATE INDEX chat_messages_vehicle ON chat_messages (vehicle_id, id)",
+        """
+        CREATE TABLE ticket_drafts (
+            draft_id TEXT PRIMARY KEY NOT NULL,
+            session_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (
+                state IN ('draft', 'approved', 'sending', 'created', 'failed', 'unknown')
+            ),
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            content_hash TEXT NOT NULL,
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            evidence TEXT NOT NULL CHECK (json_valid(evidence)),
+            inspection_confirmed INTEGER NOT NULL CHECK (inspection_confirmed IN (0, 1)),
+            recommended_urgency TEXT NOT NULL,
+            urgency_override TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            message TEXT
+        )
+        """,
+        """
+        CREATE UNIQUE INDEX ticket_drafts_send_once ON ticket_drafts (session_id)
+        WHERE state IN ('sending', 'created', 'failed', 'unknown')
+        """,
+        """
+        CREATE TABLE tickets (
+            session_id TEXT PRIMARY KEY NOT NULL,
+            draft_id TEXT NOT NULL UNIQUE REFERENCES ticket_drafts (draft_id),
+            ticket_id TEXT NOT NULL,
+            vehicle_id TEXT NOT NULL,
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX tickets_vehicle ON tickets (vehicle_id, created_at)",
+        """
+        CREATE UNIQUE INDEX audit_inspection ON audit_log (
+            json_extract(details, '$.vehicle_id'), json_extract(details, '$.session_id')
+        ) WHERE event = 'inspection_confirmed'
+        """,
+    ),
+    (
+        "DROP INDEX ticket_drafts_send_once",
+        """
+        CREATE UNIQUE INDEX ticket_drafts_send_once ON ticket_drafts (session_id)
+        WHERE state IN ('sending', 'created', 'unknown')
+        """,
+        "ALTER TABLE ticket_drafts ADD COLUMN sending_at TEXT",
+        """
+        UPDATE ticket_drafts AS d SET sending_at = COALESCE((
+            SELECT a.ts FROM audit_log AS a
+            WHERE a.event = 'ticket_sending'
+              AND json_extract(a.details, '$.draft_id') = d.draft_id
+            ORDER BY a.id DESC LIMIT 1
+        ), d.created_at)
+        WHERE d.state = 'sending'
+        """,
+    ),
 )
 
 
@@ -57,6 +131,20 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
             if mode != ("wal",):
                 raise RuntimeError("Не удалось включить режим WAL в SQLite.")
             return
+
+
+def append_audit(
+    conn: sqlite3.Connection,
+    ts: str,
+    login: str,
+    event: str,
+    details: Mapping[str, JsonValue],
+) -> int:
+    (entry_id,) = conn.execute(
+        "INSERT INTO audit_log (ts, login, event, details) VALUES (?, ?, ?, ?) RETURNING id",
+        (ts, login, event, json.dumps(dict(details), ensure_ascii=False)),
+    ).fetchone()
+    return entry_id
 
 
 class Database:

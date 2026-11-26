@@ -1,15 +1,24 @@
 """Порты сценариев приложения."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal, NotRequired, Protocol, TypedDict
 
 from pydantic import BaseModel, JsonValue
 
+from mechanic.application.errors import ExternalServiceError
+from mechanic.application.records import (
+    AuditEntry,
+    StoredDraft,
+    StoredMessage,
+    StoredTicket,
+)
 from mechanic.domain.models import (
     Diagnosis,
+    Evidence,
     Ticket,
+    TicketDraft,
     TicketRequest,
     TicketState,
     User,
@@ -19,6 +28,12 @@ from mechanic.domain.models import (
 
 class DiagnosticsPort(Protocol):
     async def diagnose(self, vehicle_id: str, session_id: str) -> Diagnosis: ...
+
+
+class PageRendererPort(Protocol):
+    def render(self, doc_id: str, pdf_page: int, highlight: str | None = None) -> bytes:
+        """Возвращает PNG страницы, отсчитываемой от 1, или поднимает NotFound."""
+        ...
 
 
 class ToirPort(Protocol):
@@ -62,7 +77,54 @@ class TokenIssuer(Protocol):
 
 
 class AuditLog(Protocol):
-    def append(self, login: str, event: str, details: Mapping[str, JsonValue]) -> None: ...
+    def append(
+        self, login: str, event: str, details: Mapping[str, JsonValue]
+    ) -> None: ...
+
+
+class MechanicStore(Protocol):
+    def record_turn(
+        self,
+        login: str,
+        vehicle_id: str,
+        session_id: str | None,
+        question: str,
+        answer: dict[str, JsonValue] | None,
+        details: Mapping[str, JsonValue],
+    ) -> None: ...
+
+    def list_messages(
+        self, vehicle_id: str, session_id: str | None
+    ) -> tuple[StoredMessage, ...]: ...
+
+    def has_confirmed_inspection(self, vehicle_id: str, session_id: str) -> bool: ...
+
+    def record_inspection(self, login: str, diagnosis: Diagnosis) -> None: ...
+
+    def save_draft(
+        self,
+        draft: TicketDraft,
+        *,
+        login: str,
+        inspection_confirmed: bool,
+        cited_evidence: tuple[Evidence, ...],
+    ) -> StoredDraft: ...
+
+    def get_draft(self, draft_id: str) -> StoredDraft: ...
+
+    def revise_draft(self, draft: StoredDraft, *, login: str) -> StoredDraft: ...
+
+    def start_sending(self, draft: StoredDraft, *, login: str) -> bool:
+        """Резервирует единственную отправку для текущей ревизии и сессии."""
+        ...
+
+    def finish_sending(self, draft: StoredDraft, *, login: str) -> None: ...
+
+    def list_tickets(
+        self, vehicle_id: str | None = None
+    ) -> tuple[StoredTicket, ...]: ...
+
+    def list_audit(self, *, limit: int) -> tuple[AuditEntry, ...]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +182,14 @@ class LLMResult:
     tool_calls: tuple[LLMToolCall, ...]
     usage: LLMUsage
     latency_ms: float
+    error_detail: str | None = field(default=None, kw_only=True)
+
+
+class LLMRequestError(ExternalServiceError):
+    """Безопасные сведения о запросе модели для журнала хода."""
+
+    usage: LLMUsage | None = None
+    error_detail: str | None = None
 
 
 class LLMPort(Protocol):
