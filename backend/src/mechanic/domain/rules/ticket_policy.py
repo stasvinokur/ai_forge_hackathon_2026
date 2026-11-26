@@ -19,6 +19,7 @@ from mechanic.domain.models import (
     Verdict,
     VerdictColor,
 )
+from mechanic.domain.parts import KitPart, has_part_number_shape
 from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
 from mechanic.domain.rules.injection import sanitize_external_text
 from mechanic.domain.rules.numbers import extract_quantities
@@ -31,6 +32,9 @@ _TRANSITIONS = {
         {TicketState.CREATED, TicketState.FAILED, TicketState.UNKNOWN}
     ),
 }
+_COMPOUND_DESIGNATION = re.compile(
+    r"(?:[a-zа-яё]+[ \t]+)?[^\W_]+(?:[-./][^\W_]+)+", re.IGNORECASE
+)
 
 
 class TicketPolicyError(ValueError):
@@ -117,6 +121,7 @@ def build_ticket_request(
     conclusion: str,
     operations: Sequence[str],
     spare_parts: Sequence[str] = (),
+    kit: Sequence[KitPart] = (),
     inspection_confirmed: bool = False,
 ) -> TicketRequest:
     """Собирает поля заявки из диагноза, правил и выбранных источников."""
@@ -136,7 +141,7 @@ def build_ticket_request(
         spare_parts=tuple(spare_parts),
         references=references,
     )
-    _validate_sources(request, vehicle.engine_model, cited_evidence)
+    _validate_sources(request, vehicle.engine_model, cited_evidence, kit)
     return request
 
 
@@ -151,6 +156,7 @@ def validate_ticket_request(
     cited_evidence: Sequence[Evidence],
     inspection_confirmed: bool = False,
     urgency_override: Urgency | None = None,
+    kit: Sequence[KitPart] = (),
 ) -> None:
     """Проверяет данные сохранённого черновика перед отправкой."""
     code = _eligible_code(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
@@ -168,11 +174,14 @@ def validate_ticket_request(
         raise TicketPolicyError(
             "Срочность заявки не совпадает с согласованной срочностью черновика."
         )
-    _validate_sources(request, vehicle.engine_model, cited_evidence)
+    _validate_sources(request, vehicle.engine_model, cited_evidence, kit)
 
 
 def _validate_sources(
-    request: TicketRequest, engine: str, cited_evidence: Sequence[Evidence]
+    request: TicketRequest,
+    engine: str,
+    cited_evidence: Sequence[Evidence],
+    kit: Sequence[KitPart],
 ) -> None:
     cited_refs = set(request.references)
     known_refs = {ref for chunk in cited_evidence for ref in chunk.references}
@@ -187,25 +196,43 @@ def _validate_sources(
         raise TicketPolicyError(
             "Источник заявки не подтверждён для двигателя этой машины."
         )
-    if supported_spare_parts(request.spare_parts, selected) != request.spare_parts:
+    if supported_spare_parts(request.spare_parts, selected, kit=kit) != request.spare_parts:
         raise TicketPolicyError(
             "Обозначение запчасти не найдено в процитированных фрагментах руководства."
         )
 
 
 def supported_spare_parts(
-    designations: Sequence[str], cited_evidence: Sequence[Evidence]
+    designations: Sequence[str],
+    cited_evidence: Sequence[Evidence],
+    *,
+    kit: Sequence[KitPart] = (),
 ) -> tuple[str, ...]:
     """Оставляет только обозначения, найденные среди процитированных строк."""
     if not designations:
         return ()
-    texts = [sanitize_external_text(chunk.text).text for chunk in cited_evidence]
+    texts = [
+        (chunk, sanitize_external_text(chunk.text).text) for chunk in cited_evidence
+    ]
+    kit_parts = {part.designation: part for part in kit}
     supported = []
     for designation in designations:
+        candidates = [text for _, text in texts]
+        if not has_part_number_shape(designation):
+            part = kit_parts.get(designation)
+            if part is None:
+                continue
+            candidates = [
+                text
+                for chunk, text in texts
+                if chunk.chunk_id == part.chunk_id
+                and chunk.doc_id == part.doc_id
+                and part.pdf_page in chunk.pdf_pages
+            ]
         pattern = re.compile(
-            rf"(?<!\w)(?<!\w[-./]){re.escape(designation)}(?!\w|[-./]\w)"
+            rf"(?<!\w)(?<!\w[-‐‑‒–—−./]){re.escape(designation)}(?!\w|[-‐‑‒–—−./]\w)"
         )
-        if any(_contains_designation(text, pattern) for text in texts):
+        if any(_contains_designation(text, pattern) for text in candidates):
             supported.append(designation)
     return tuple(supported)
 
@@ -215,6 +242,13 @@ def _contains_designation(text: str, pattern: re.Pattern[str]) -> bool:
     return any(
         all(
             match.end() <= number.start or match.start() >= number.end
+            # Фрагмент составного артикула может выглядеть как величина: «06М».
+            or (
+                _COMPOUND_DESIGNATION.fullmatch(match[0]) is not None
+                and match.start() <= number.start
+                and number.end <= match.end()
+                and (match.start(), match.end()) != (number.start, number.end)
+            )
             for number in quantities
         )
         for match in pattern.finditer(text)

@@ -3,11 +3,13 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from enum import StrEnum
 from typing import Literal, NotRequired, Protocol, TypedDict
 
 from pydantic import BaseModel, JsonValue
 
 from mechanic.application.errors import ExternalServiceError
+from mechanic.application.parts import DraftParts
 from mechanic.application.records import (
     AuditEntry,
     CheckContext,
@@ -27,6 +29,13 @@ from mechanic.domain.models import (
     User,
     Vehicle,
 )
+from mechanic.domain.prices import FleetPrice, FleetPriceInput
+from mechanic.domain.rules.price_benchmark import (
+    DesignationPrices,
+    FailureCost,
+    LaborRate,
+    PriceBenchmark,
+)
 
 
 class DiagnosticsPort(Protocol):
@@ -39,9 +48,57 @@ class PartsSearchPort(Protocol):
         ...
 
 
+class PriceBenchmarkPort(Protocol):
+    @property
+    def available(self) -> bool: ...
+
+    @property
+    def source_note(self) -> str: ...
+
+    def for_designation(
+        self, designation: str, *, include_repair_kits: bool = False
+    ) -> DesignationPrices: ...
+
+    def for_analogs(self, category: str, engine_model: str) -> PriceBenchmark: ...
+
+    def labor_rate(self) -> LaborRate: ...
+
+    def engine_assembly(self, engine_model: str) -> PriceBenchmark: ...
+
+    def failure_cost(self, category: str, engine_model: str) -> FailureCost | None: ...
+
+
+class FleetPriceStore(Protocol):
+    def list_prices(self) -> tuple[FleetPrice, ...]: ...
+
+    def save_price(
+        self, designation: str, price: FleetPriceInput, *, login: str
+    ) -> FleetPrice: ...
+
+    def delete_price(self, designation: str, *, login: str) -> None: ...
+
+
+class HighlightStatus(StrEnum):
+    FOUND = "found"
+    PARTIAL = "partial"
+    NOT_FOUND = "not_found"
+    NONE = "none"
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedPage:
+    png: bytes
+    highlight: HighlightStatus
+
+
 class PageRendererPort(Protocol):
-    def render(self, doc_id: str, pdf_page: int, highlight: str | None = None) -> bytes:
-        """Возвращает PNG страницы, отсчитываемой от 1, или поднимает NotFound."""
+    def render_with_highlight(
+        self, doc_id: str, pdf_page: int, highlight: str | None = None
+    ) -> RenderedPage:
+        """Возвращает PNG страницы (нумерация от 1) и статус подсветки.
+
+        Если документ или страница отсутствует, поднимает NotFound.
+        """
         ...
 
 
@@ -121,13 +178,16 @@ class MechanicStore(Protocol):
         login: str,
         inspection_confirmed: bool,
         cited_evidence: tuple[Evidence, ...],
+        parts: DraftParts | None = None,
     ) -> StoredDraft: ...
 
     def get_draft(self, draft_id: str) -> StoredDraft: ...
 
     def latest_draft(self, vehicle_id: str, session_id: str) -> StoredDraft | None: ...
 
-    def revise_draft(self, draft: StoredDraft, *, login: str) -> StoredDraft: ...
+    def revise_draft(
+        self, draft: StoredDraft, *, login: str, expected_state: TicketState
+    ) -> StoredDraft: ...
 
     def start_sending(self, draft: StoredDraft, *, login: str) -> bool:
         """Резервирует единственную отправку для текущей ревизии и сессии."""
@@ -138,6 +198,10 @@ class MechanicStore(Protocol):
     def list_tickets(
         self, vehicle_id: str | None = None
     ) -> tuple[StoredTicket, ...]: ...
+
+    def list_cost_drafts(self) -> tuple[StoredDraft, ...]: ...
+
+    def find_part_drafts(self, designation: str) -> tuple[StoredDraft, ...]: ...
 
     def list_ticket_history(self, vehicle_id: str) -> tuple[TicketHistoryEntry, ...]: ...
 

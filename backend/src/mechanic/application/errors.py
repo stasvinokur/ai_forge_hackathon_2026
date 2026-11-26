@@ -26,7 +26,7 @@ class InvalidCredentials(ValueError):
 
 
 class AuthUnavailable(RuntimeError):
-    """Вход недоступен без настроенного издателя сессий."""
+    """Не удалось проверить или выдать сессию."""
 
 
 class DraftConflict(ValueError):
@@ -35,6 +35,22 @@ class DraftConflict(ValueError):
 
 class InspectionConflict(ValueError):
     """Осмотр нельзя подтвердить при неприменимом коде."""
+
+
+class MarketOfferError(ValueError):
+    """Обозначение или предложение недоступно для запрошенной операции."""
+
+
+class MarketOfferConflict(ValueError):
+    """Предложение в кэше изменилось после показа."""
+
+    def __init__(self, detail: str, current_price_rub: float | None) -> None:
+        super().__init__(detail)
+        self.current_price_rub = current_price_rub
+
+
+class PricesUnavailable(RuntimeError):
+    """Индекс цен ЕИС недоступен."""
 
 
 UNKNOWN_TICKET_MESSAGE = "Результат отправки неизвестен, проверьте в ТОиР"

@@ -47,6 +47,17 @@ class Settings(BaseSettings):
     mechanic_password: SecretStr | None = None
     chief_login: str | None = None
     chief_password: SecretStr | None = None
+    allowed_origins: str = ""
+    daily_question_limit: int = Field(default=200, gt=0, le=2**63 - 1)
+    mechanic_dev_mode: bool = False
+
+    @property
+    def api_origins(self) -> frozenset[str]:
+        origins = {origin.strip() for origin in self.allowed_origins.split(",")}
+        origins.discard("")
+        if self.mechanic_dev_mode:
+            origins.update(("http://localhost:5173", "http://127.0.0.1:5173"))
+        return frozenset(origins)
 
     @field_validator("searxng_url")
     @classmethod

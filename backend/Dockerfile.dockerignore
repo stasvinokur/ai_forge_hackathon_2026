@@ -6,6 +6,10 @@
 !backend/src/**
 !scripts/
 !scripts/fetch_manuals.py
+!data/
+!data/prices/
+!data/prices/eis_auto_parts.jsonl.gz
+!data/prices/manifest.json
 !deploy/
 !deploy/backend-entrypoint.sh
 **/.env*

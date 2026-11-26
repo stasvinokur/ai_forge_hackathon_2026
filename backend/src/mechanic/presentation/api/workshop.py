@@ -4,8 +4,9 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from sse_starlette import EventSourceResponse, JSONServerSentEvent
+from starlette.concurrency import run_in_threadpool
 
 from mechanic.application.ports import PageRendererPort
 from mechanic.application.use_cases.mechanic import (
@@ -14,6 +15,7 @@ from mechanic.application.use_cases.mechanic import (
     TicketConfirmation,
     TicketDraftView,
 )
+from mechanic.application.use_cases.question_quota import DailyQuestionQuota
 from mechanic.domain.models import NonEmptyText, Role, User
 from mechanic.domain.rules.triage import TriageStatus
 from mechanic.presentation.api.auth import AuthErrorResponse, require_role
@@ -71,11 +73,16 @@ def _get_service(request: Request) -> MechanicService:
 
 
 def _get_renderer(request: Request) -> PageRendererPort:
-    return cast(PageRendererPort, request.app.state.page_renderer)
+    return request.app.state.page_renderer
+
+
+def _get_question_quota(request: Request) -> DailyQuestionQuota:
+    return cast(DailyQuestionQuota, request.app.state.question_quota)
 
 
 Service = Annotated[MechanicService, Depends(_get_service)]
 Renderer = Annotated[PageRendererPort, Depends(_get_renderer)]
+QuestionQuota = Annotated[DailyQuestionQuota, Depends(_get_question_quota)]
 
 
 @router.get("/vehicles", summary="Машины и последние проверки")
@@ -121,13 +128,25 @@ def session_state(vehicle_id: str, session_id: str, service: Service) -> Session
             "description": "Поток событий SSE",
             "content": {"text/event-stream": {"schema": {"type": "string"}}},
         },
+        429: {
+            "model": AuthErrorResponse,
+            "description": "Исчерпан дневной лимит вопросов",
+            "headers": {"Retry-After": {"schema": {"type": "integer"}}},
+        },
         **_not_found,
     },
 )
 async def chat(
-    body: ChatRequest, user: MechanicUser, service: Service
+    body: ChatRequest, user: MechanicUser, service: Service, quota: QuestionQuota
 ) -> EventSourceResponse:
     service.validate_chat_selection(body.vehicle_id, body.session_id)
+    retry_after = await run_in_threadpool(quota.retry_after, user.login)
+    if retry_after is not None:
+        raise HTTPException(
+            429,
+            "Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
     async def stream() -> AsyncIterator[JSONServerSentEvent]:
         async with aclosing(
@@ -154,10 +173,13 @@ async def chat(
 def chat_messages(
     vehicle_id: str, service: Service, session_id: NonEmptyText | None = None
 ) -> list[ChatMessage]:
-    return [
-        ChatMessage.model_validate(message.model_dump(exclude_unset=True))
-        for message in service.chat_messages(vehicle_id, session_id)
-    ]
+    messages = []
+    for message in service.chat_messages(vehicle_id, session_id):
+        data = message.model_dump(exclude_unset=True)
+        if message.answer is not None:
+            data["answer"] = {"status": None, "nearest": [], **message.answer}
+        messages.append(ChatMessage.model_validate(data))
+    return messages
 
 
 @router.post(
@@ -176,14 +198,20 @@ async def confirm_inspection(
 
 @router.patch(
     "/tickets/drafts/{draft_id}",
-    summary="Изменить срочность черновика",
+    summary="Изменить срочность или детали черновика",
     responses=_not_found | _conflict,
 )
 def update_draft(
     draft_id: str, body: DraftUpdate, user: MechanicUser, service: Service
 ) -> TicketDraftView:
     draft = service.update_draft(
-        draft_id, body.revision, user=user, urgency_override=body.urgency_override
+        draft_id,
+        body.revision,
+        user=user,
+        urgency_override=body.urgency_override
+        if "urgency_override" in body.model_fields_set
+        else "unchanged",
+        spare_parts=body.spare_parts if "spare_parts" in body.model_fields_set else None,
     )
     return service.draft_view(draft)
 
@@ -226,8 +254,9 @@ def page_png(
     renderer: Renderer,
     highlight: str | None = None,
 ) -> Response:
+    page = renderer.render_with_highlight(doc_id, pdf_page, highlight)
     return Response(
-        renderer.render(doc_id, pdf_page, highlight), media_type="image/png"
+        page.png, media_type="image/png", headers={"X-Highlight": page.highlight.value}
     )
 
 
@@ -244,6 +273,7 @@ def fleet(service: Service, engine_model: NonEmptyText | None = None) -> FleetRe
                 reason=item.triage.reason,
                 repeat_codes=item.repeat_codes,
                 has_ticket=item.triage.status == TriageStatus.IN_REPAIR,
+                delay_cost=item.delay_cost,
             )
             for item in overview.vehicles
         ),

@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue
 
+from mechanic.application.parts import DraftParts
 from mechanic.domain.models import (
     Diagnosis,
     Evidence,
@@ -40,6 +41,7 @@ class StoredDraft(TicketDraft, frozen=True):
     revision: int
     content_hash: str
     cited_evidence: tuple[Evidence, ...] = Field(exclude=True)
+    parts: DraftParts = Field(exclude=True)
     inspection_confirmed: bool
     recommended_urgency: Urgency
     urgency_override: Urgency | None

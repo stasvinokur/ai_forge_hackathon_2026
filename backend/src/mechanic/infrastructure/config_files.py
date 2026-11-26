@@ -7,8 +7,10 @@ import yaml
 from pydantic import BaseModel, StrictBool, TypeAdapter
 
 from mechanic.application.knowledge import FaultTerms
+from mechanic.domain.delay_cost import DelayCostByEngine, DelayCostRule
 from mechanic.domain.models import AnomalyCode, ManualPage, NonEmptyText
 from mechanic.domain.norms import Norm
+from mechanic.domain.parts import KitPart, PartsKit
 from mechanic.domain.rules.applicability import Applicability, ApplicabilityMatrix
 from mechanic.domain.rules.ticket_policy import UrgencyRule
 from mechanic.domain.rules.triage import TriageThresholds
@@ -26,6 +28,10 @@ class _DocumentedApplicability(BaseModel, extra="forbid"):
 class _UnknownApplicability(BaseModel, extra="forbid"):
     applicable: Literal["unknown"]
     reason: NonEmptyText
+
+
+class _PartsCatalog(BaseModel, extra="forbid"):
+    kits: tuple[PartsKit, ...]
 
 
 def _read_yaml(path: Path) -> object:
@@ -59,10 +65,33 @@ def load_fault_terms(config_dir: Path = DEFAULT_CONFIG_DIR) -> dict[str, FaultTe
     )
 
 
+def load_delay_cost(
+    config_dir: Path = DEFAULT_CONFIG_DIR,
+) -> dict[str, DelayCostRule | DelayCostByEngine]:
+    return TypeAdapter(dict[AnomalyCode, DelayCostRule | DelayCostByEngine]).validate_python(
+        _read_yaml(config_dir / "delay_cost.yaml")
+    )
+
+
 def load_norms(config_dir: Path = DEFAULT_CONFIG_DIR) -> tuple[Norm, ...]:
     return TypeAdapter(tuple[Norm, ...]).validate_python(
         _read_yaml(config_dir / "norms.yaml")
     )
+
+
+def load_parts_kits(
+    config_dir: Path = DEFAULT_CONFIG_DIR,
+) -> dict[tuple[str, str], tuple[KitPart, ...]]:
+    catalog = _PartsCatalog.model_validate(_read_yaml(config_dir / "parts_kits.yaml"))
+    kits: dict[tuple[str, str], tuple[KitPart, ...]] = {}
+    for kit in catalog.kits:
+        key = (kit.engine, kit.code)
+        if key in kits:
+            raise ValueError(
+                f"Дублирующийся комплект деталей для {kit.engine}/{kit.code}."
+            )
+        kits[key] = kit.parts
+    return kits
 
 
 def load_urgency(config_dir: Path = DEFAULT_CONFIG_DIR) -> dict[str, UrgencyRule]:

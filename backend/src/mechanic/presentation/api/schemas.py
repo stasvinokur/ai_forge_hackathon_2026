@@ -5,17 +5,20 @@ from typing import Annotated, Literal, Self
 from pydantic import AwareDatetime, BaseModel, Field
 
 from mechanic.application.records import AuditEntry, PartsOffers, StoredTicket
+from mechanic.application.use_cases.delay_costs import FleetDelayCost
 from mechanic.application.use_cases.mechanic import VehicleHistory
 from mechanic.domain.models import (
     AnomalyCode,
     DiagnosisStatus,
     DiagnosticSession,
     NonEmptyText,
+    PdfPage,
     Probability,
     SignalQuality,
     Urgency,
     Vehicle,
 )
+from mechanic.domain.rules.answer_status import AnswerStatus
 from mechanic.domain.rules.triage import TriageStatus
 
 
@@ -38,7 +41,8 @@ class DraftRevision(BaseModel):
 
 
 class DraftUpdate(DraftRevision):
-    urgency_override: Urgency | None
+    urgency_override: Urgency | None = None
+    spare_parts: list[str] = Field(default_factory=list)
 
 
 class VehicleSummary(BaseModel):
@@ -151,6 +155,7 @@ class FleetVehicle(VehicleSummary):
     reason: str
     repeat_codes: tuple[AnomalyCode, ...]
     has_ticket: bool
+    delay_cost: FleetDelayCost | None
 
 
 class FleetCounts(BaseModel):
@@ -193,11 +198,20 @@ class NormConflictRow(BaseModel):
     condition: str
 
 
+class NearestFragment(BaseModel):
+    designation: str
+    pdf_page: PdfPage
+    doc_id: str
+    excerpt: str = Field(min_length=1, max_length=160)
+
+
 class Answer(BaseModel):
     kind: Literal["direct", "diagnostic"]
     sections: dict[str, str | CitedSteps]
     citations: tuple[Citation, ...]
     refusal_reason: str | None
+    status: AnswerStatus | None
+    nearest: tuple[NearestFragment, ...] = Field(max_length=3)
     norms_conflict: tuple[NormConflictRow, ...] | None = None
     parts_offers: tuple[PartsOffers, ...] | None = None
     parts_search_notice: str | None = None

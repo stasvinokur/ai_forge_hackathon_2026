@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
 
 COPY scripts/fetch_manuals.py /app/scripts/
+COPY data/prices/ /app/data/prices/
 COPY --chmod=755 deploy/backend-entrypoint.sh /usr/local/bin/mechanic-entrypoint
 RUN groupadd --gid 10001 mechanic \
     && useradd --uid 10001 --gid 10001 --no-create-home mechanic \

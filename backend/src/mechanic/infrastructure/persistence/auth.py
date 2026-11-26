@@ -2,9 +2,11 @@
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from sqlite3 import Error as SQLiteError
 
 from pydantic import JsonValue, SecretStr
 
+from mechanic.application.errors import AuthUnavailable
 from mechanic.application.ports import PasswordHasher
 from mechanic.domain.models import Role, User
 from mechanic.infrastructure.persistence.database import Database, append_audit
@@ -65,11 +67,14 @@ class SQLiteAuthStore:
             )
 
     def get(self, login: str) -> tuple[User, str] | None:
-        with self._database.connect() as conn:
-            row = conn.execute(
-                "SELECT login, role, password_hash FROM users WHERE login = ? AND disabled = 0",
-                (login,),
-            ).fetchone()
+        try:
+            with self._database.connect(read_only=True) as conn:
+                row = conn.execute(
+                    "SELECT login, role, password_hash FROM users WHERE login = ? AND disabled = 0",
+                    (login,),
+                ).fetchone()
+        except SQLiteError:
+            raise AuthUnavailable from None
         if row is None:
             return None
         return User(login=row[0], role=Role(row[1])), row[2]

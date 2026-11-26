@@ -9,6 +9,7 @@ from hashlib import sha256
 from pydantic import JsonValue, TypeAdapter
 
 from mechanic.application.errors import UNKNOWN_TICKET_MESSAGE, DraftConflict, NotFound
+from mechanic.application.parts import DraftParts
 from mechanic.application.records import (
     AuditEntry,
     CheckContext,
@@ -18,7 +19,14 @@ from mechanic.application.records import (
     TicketHistoryEntry,
     answer_text,
 )
-from mechanic.domain.models import Diagnosis, Evidence, TicketDraft, TicketRequest
+from mechanic.domain.models import (
+    Diagnosis,
+    Evidence,
+    TicketDraft,
+    TicketRequest,
+    TicketState,
+)
+from mechanic.domain.prices import normalize_designation
 from mechanic.domain.rules.privacy import mask_sensitive_text
 from mechanic.infrastructure.persistence.database import Database, append_audit
 
@@ -206,6 +214,7 @@ class SQLiteMechanicStore:
         login: str,
         inspection_confirmed: bool,
         cited_evidence: tuple[Evidence, ...],
+        parts: DraftParts | None = None,
     ) -> StoredDraft:
         saved = StoredDraft(
             draft_id=draft.draft_id,
@@ -213,6 +222,7 @@ class SQLiteMechanicStore:
             revision=1,
             content_hash=_content_hash(draft.payload),
             cited_evidence=cited_evidence,
+            parts=parts or DraftParts.from_request(draft.payload, cited_evidence),
             inspection_confirmed=inspection_confirmed,
             recommended_urgency=draft.payload.urgency,
             urgency_override=None,
@@ -223,8 +233,8 @@ class SQLiteMechanicStore:
                 """
                 INSERT INTO ticket_drafts (
                     draft_id, session_id, state, revision, content_hash, payload, evidence,
-                    inspection_confirmed, recommended_urgency, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    inspection_confirmed, recommended_urgency, created_by, created_at, parts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     saved.draft_id,
@@ -238,6 +248,7 @@ class SQLiteMechanicStore:
                     saved.recommended_urgency,
                     login,
                     _utc_now(),
+                    saved.parts.model_dump_json(),
                 ),
             )
         return saved
@@ -273,27 +284,39 @@ class SQLiteMechanicStore:
     @staticmethod
     def _parse_draft(row: sqlite3.Row) -> StoredDraft:
         data = dict(row)
-        data["payload"] = TicketRequest.model_validate_json(data["payload"])
-        data["cited_evidence"] = _EVIDENCE.validate_json(data["evidence"])
+        payload = TicketRequest.model_validate_json(data["payload"])
+        cited_evidence = _EVIDENCE.validate_json(data["evidence"])
+        data["payload"] = payload
+        data["cited_evidence"] = cited_evidence
+        data["parts"] = (
+            DraftParts.model_validate_json(data["parts"])
+            if data["parts"] is not None
+            else DraftParts.from_request(payload, cited_evidence)
+        )
         return StoredDraft.model_validate(data)
 
-    def revise_draft(self, draft: StoredDraft, *, login: str) -> StoredDraft:
+    def revise_draft(
+        self, draft: StoredDraft, *, login: str, expected_state: TicketState
+    ) -> StoredDraft:
         saved = draft.model_copy(update={"content_hash": _content_hash(draft.payload)})
         with self._database.connect() as conn:
             updated = conn.execute(
                 """
                 UPDATE ticket_drafts SET state = 'draft', revision = ?, content_hash = ?,
-                    payload = ?, urgency_override = ?, message = NULL, sending_at = NULL
-                WHERE draft_id = ? AND revision = ?
+                    payload = ?, parts = ?, urgency_override = ?, message = NULL,
+                    sending_at = NULL
+                WHERE draft_id = ? AND revision = ? AND state = ?
                   AND state IN ('draft', 'approved', 'failed')
                 """,
                 (
                     saved.revision,
                     saved.content_hash,
                     saved.payload.model_dump_json(),
+                    saved.parts.model_dump_json(),
                     saved.urgency_override,
                     saved.draft_id,
                     saved.revision - 1,
+                    expected_state,
                 ),
             )
             if updated.rowcount != 1:
@@ -301,7 +324,11 @@ class SQLiteMechanicStore:
                     "Черновик изменился или уже отправляется. Обновите карточку."
                 )
             append_audit(
-                conn, _utc_now(), login, "draft_updated", _draft_details(saved)
+                conn,
+                _utc_now(),
+                login,
+                "draft_updated",
+                {**_draft_details(saved), "spare_parts": list(saved.payload.spare_parts)},
             )
         return saved
 
@@ -447,6 +474,50 @@ class SQLiteMechanicStore:
             )
             for ticket_id, draft_id, payload, created_by, created_at in rows
         )
+
+    def list_cost_drafts(self) -> tuple[StoredDraft, ...]:
+        with self._database.connect() as conn:
+            self._recover_stale_sending(conn)
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                WITH current_drafts AS (
+                    SELECT draft_id, ROW_NUMBER() OVER (
+                        PARTITION BY session_id
+                        ORDER BY (state IN ('sending', 'created', 'unknown')) DESC,
+                            created_at DESC, rowid DESC
+                    ) AS position
+                    FROM ticket_drafts WHERE state != 'failed'
+                )
+                """
+                + _DRAFT_SQL
+                + """
+                WHERE d.draft_id IN (SELECT draft_id FROM current_drafts WHERE position = 1)
+                  AND json_array_length(d.payload, '$.spare_parts') > 0
+                ORDER BY d.created_at DESC, d.rowid DESC
+                """
+            ).fetchall()
+        return tuple(self._parse_draft(row) for row in rows)
+
+    def find_part_drafts(self, designation: str) -> tuple[StoredDraft, ...]:
+        with self._database.connect() as conn:
+            conn.row_factory = sqlite3.Row
+            conn.create_function("normalize_designation", 1, normalize_designation)
+            rows = conn.execute(
+                _DRAFT_SQL
+                + """
+                WHERE EXISTS (
+                    SELECT 1 FROM json_each(d.payload, '$.spare_parts') AS part
+                    WHERE normalize_designation(part.value) = :designation
+                ) OR EXISTS (
+                    SELECT 1 FROM json_each(d.parts, '$.items') AS part
+                    WHERE normalize_designation(part.value ->> '$.designation') = :designation
+                )
+                ORDER BY d.created_at DESC, d.rowid DESC
+                """,
+                {"designation": normalize_designation(designation)},
+            ).fetchall()
+        return tuple(self._parse_draft(row) for row in rows)
 
     def list_audit(
         self,

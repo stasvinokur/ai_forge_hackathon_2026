@@ -142,6 +142,35 @@ _MIGRATIONS = (
         """,
         "CREATE INDEX audit_event ON audit_log (event, id)",
     ),
+    (
+        """
+        ALTER TABLE ticket_drafts ADD COLUMN parts TEXT
+        CHECK (parts IS NULL OR json_valid(parts))
+        """,
+    ),
+    (
+        """
+        CREATE TABLE fleet_prices (
+            designation TEXT PRIMARY KEY NOT NULL,
+            price_rub REAL NOT NULL CHECK (price_rub > 0),
+            supplier TEXT,
+            source TEXT NOT NULL CHECK (source IN ('fleet', 'internet')),
+            source_url TEXT,
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+    ),
+    (
+        """
+        CREATE TABLE question_quota (
+            login TEXT NOT NULL REFERENCES users (login),
+            day TEXT NOT NULL,
+            count INTEGER NOT NULL CHECK (count > 0),
+            PRIMARY KEY (login, day)
+        )
+        """,
+    ),
 )
 
 
@@ -180,10 +209,15 @@ class Database:
         self._path = path
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
+    def connect(
+        self, *, read_only: bool = False, timeout: float = _BUSY_TIMEOUT_SECONDS
+    ) -> Iterator[sqlite3.Connection]:
         """Открывает подключение и фиксирует либо откатывает транзакцию при выходе."""
+        target = (
+            f"{self._path.absolute().as_uri()}?mode=ro" if read_only else self._path
+        )
         with closing(
-            sqlite3.connect(self._path, timeout=_BUSY_TIMEOUT_SECONDS, autocommit=True)
+            sqlite3.connect(target, uri=read_only, timeout=timeout, autocommit=True)
         ) as conn:
             conn.execute("PRAGMA foreign_keys = ON")
             conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
@@ -198,10 +232,19 @@ class Database:
             current_version = conn.execute("PRAGMA user_version").fetchone()[0]
             if not 0 <= current_version <= len(_MIGRATIONS):
                 raise RuntimeError("Версия схемы SQLite не поддерживается.")
-            conn.create_function("mask_question", 1, mask_sensitive_text, deterministic=True)
+            conn.create_function(
+                "mask_question", 1, mask_sensitive_text, deterministic=True
+            )
             for version, statements in enumerate(
                 _MIGRATIONS[current_version:], current_version + 1
             ):
                 for statement in statements:
                     conn.execute(statement)
                 conn.execute(f"PRAGMA user_version = {version}")
+
+    def check_connection(self) -> None:
+        # Проверка не должна создать пустую БД, если файл исчез.
+        with self.connect(read_only=True, timeout=1) as conn:
+            conn.execute("SELECT 1").fetchone()
+            if conn.execute("PRAGMA user_version").fetchone() != (len(_MIGRATIONS),):
+                raise RuntimeError("Схема SQLite не готова.")

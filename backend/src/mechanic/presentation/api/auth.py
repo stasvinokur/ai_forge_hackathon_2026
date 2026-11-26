@@ -105,8 +105,7 @@ def require_role(role: Role) -> Callable[[User], User]:
     return authorized_user
 
 
-def _user_response(user: User, auth: AuthService, response: Response) -> AuthUser:
-    response.headers["Cache-Control"] = "no-store"
+def _user_response(user: User, auth: AuthService) -> AuthUser:
     return AuthUser(
         login=user.login, role=user.role, consent_granted=auth.has_consent(user)
     )
@@ -137,10 +136,10 @@ def login(
         token,
         max_age=SESSION_TTL_SECONDS,
         httponly=True,
-        samesite="lax",
+        samesite="strict",
         secure=request.url.scheme == "https",
     )
-    return _user_response(user, auth, response)
+    return _user_response(user, auth)
 
 
 @router.post("/logout", status_code=204, summary="Выйти")
@@ -151,15 +150,14 @@ def logout(
     response.delete_cookie(
         SESSION_COOKIE,
         httponly=True,
-        samesite="lax",
+        samesite="strict",
         secure=request.url.scheme == "https",
     )
-    response.headers["Cache-Control"] = "no-store"
 
 
 @router.get("/me", summary="Получить текущего пользователя")
-def me(user: CurrentUser, response: Response, auth: Auth) -> AuthUser:
-    return _user_response(user, auth, response)
+def me(user: CurrentUser, auth: Auth) -> AuthUser:
+    return _user_response(user, auth)
 
 
 @router.post(
@@ -170,10 +168,9 @@ def me(user: CurrentUser, response: Response, auth: Auth) -> AuthUser:
 def consent(
     body: ConsentRequest,
     user: CurrentUser,
-    response: Response,
     auth: Auth,
 ) -> AuthUser:
     if not body.accepted:
         raise HTTPException(422, "Для сохранения необходимо подтвердить согласие.")
     auth.record_consent(user)
-    return _user_response(user, auth, response)
+    return _user_response(user, auth)

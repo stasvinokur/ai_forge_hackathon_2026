@@ -1,7 +1,7 @@
 """Сценарии диагностики, чата, заявок и обзора парка."""
 
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import aclosing
 from time import monotonic
 from typing import Literal
@@ -32,11 +32,13 @@ from mechanic.application.records import (
     StoredMessage,
     StoredTicket,
 )
+from mechanic.application.use_cases.delay_costs import DelayCostService, FleetDelayCost
 from mechanic.application.vehicle_checks import resolve_check
 from mechanic.domain.models import (
     AnomalyCode,
     DiagnosisStatus,
     DiagnosticSession,
+    NonEmptyText,
     Reference,
     Ticket,
     TicketDraft,
@@ -46,6 +48,7 @@ from mechanic.domain.models import (
     Vehicle,
     VerdictColor,
 )
+from mechanic.domain.parts import PartDetails, PartsKits
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
 from mechanic.domain.rules.injection import sanitize_diagnosis
 from mechanic.domain.rules.ticket_policy import (
@@ -105,12 +108,19 @@ class TicketReferenceView(Reference, frozen=True):
     doc_id: str
 
 
+class TicketPartView(PartDetails, frozen=True):
+    from_kit: bool
+    selected: bool
+    condition: NonEmptyText | None
+
+
 class TicketDraftView(TicketDraft, frozen=True):
     revision: int
     recommended_urgency: Urgency
     urgency: Urgency
     urgency_reason: str
     references_ui: tuple[TicketReferenceView, ...]
+    parts_ui: tuple[TicketPartView, ...]
 
 
 class SessionDraftView(TicketDraftView, frozen=True):
@@ -140,6 +150,7 @@ class FleetItem(BaseModel, frozen=True):
     vehicle: Vehicle
     triage: TriageResult
     repeat_codes: tuple[AnomalyCode, ...]
+    delay_cost: FleetDelayCost | None
 
 
 class FleetOverview(BaseModel, frozen=True):
@@ -159,6 +170,8 @@ class MechanicService:
         applicability: ApplicabilityMatrix,
         thresholds: TriageThresholds,
         urgency_rules: Mapping[str, UrgencyRule],
+        parts_kits: PartsKits | None = None,
+        delay_costs: DelayCostService | None = None,
     ) -> None:
         self._vehicles = vehicles
         self._diagnostics = diagnostics
@@ -168,6 +181,8 @@ class MechanicService:
         self._applicability = applicability
         self._thresholds = thresholds
         self._urgency_rules = urgency_rules
+        self._parts_kits = parts_kits or {}
+        self._delay_costs = delay_costs
         self._announced_checks: dict[
             tuple[str, str, str], tuple[CheckContext, bool]
         ] = {}
@@ -307,6 +322,7 @@ class MechanicService:
                             login=user.login,
                             inspection_confirmed=inspection_confirmed,
                             cited_evidence=event.cited_evidence,
+                            parts=event.draft_parts,
                         )
                         draft_id = draft.draft_id
                         evidence.extend(evidence_citations(draft.cited_evidence))
@@ -402,27 +418,45 @@ class MechanicService:
         revision: int,
         *,
         user: User,
-        urgency_override: Urgency | None,
+        urgency_override: Urgency | None | Literal["unchanged"] = "unchanged",
+        spare_parts: Sequence[str] | None = None,
     ) -> StoredDraft:
         draft = self._draft_at_revision(draft_id, revision)
+        if spare_parts is not None and draft.state != TicketState.DRAFT:
+            raise DraftConflict(
+                "После подтверждения заявки состав деталей изменить нельзя."
+            )
         if draft.state not in _REVISABLE_STATES:
             raise DraftConflict(
                 "Отправка заявки уже начата. Срочность изменить нельзя."
             )
+        if urgency_override == "unchanged":
+            if spare_parts is None:
+                raise TicketPolicyError(
+                    "Укажите срочность или детали для изменения черновика."
+                )
+            urgency_override = draft.urgency_override
+        payload = (
+            draft.parts.select(draft.payload, spare_parts)
+            if spare_parts is not None
+            else draft.payload
+        )
         edited = draft.model_copy(
             update={
                 "state": TicketState.DRAFT,
                 "revision": revision + 1,
                 "urgency_override": urgency_override,
                 "message": None,
-                "payload": draft.payload.model_copy(
+                "payload": payload.model_copy(
                     update={
                         "urgency": urgency_override or draft.recommended_urgency,
                     }
                 ),
             }
         )
-        return self._store.revise_draft(edited, login=user.login)
+        return self._store.revise_draft(
+            edited, login=user.login, expected_state=draft.state
+        )
 
     def draft_view(self, draft: StoredDraft) -> TicketDraftView:
         doc_ids = {
@@ -430,6 +464,7 @@ class MechanicService:
             for chunk in draft.cited_evidence
             for ref in chunk.references
         }
+        selected = set(draft.payload.spare_parts)
         return TicketDraftView(
             draft_id=draft.draft_id,
             revision=draft.revision,
@@ -445,6 +480,13 @@ class MechanicService:
                     manual=ref.manual, pdf_page=ref.pdf_page, doc_id=doc_ids[ref]
                 )
                 for ref in draft.payload.references
+            ),
+            parts_ui=tuple(
+                TicketPartView(
+                    **item.model_dump(exclude={"manual", "preselect"}),
+                    selected=item.designation in selected,
+                )
+                for item in draft.parts.items
             ),
         )
 
@@ -468,6 +510,7 @@ class MechanicService:
             cited_evidence=draft.cited_evidence,
             inspection_confirmed=result.inspection_confirmed,
             urgency_override=draft.urgency_override,
+            kit=self._parts_kits.get((vehicle.engine_model, draft.payload.anomaly_type), ()),
         )
         approved = (
             transition_ticket(draft, TicketState.APPROVED)
@@ -542,16 +585,7 @@ class MechanicService:
     def fleet_overview(self, *, engine_model: str | None = None) -> FleetOverview:
         in_repair = {ticket.payload.vehicle_id for ticket in self._store.list_tickets()}
         items = [
-            FleetItem(
-                vehicle=vehicle,
-                triage=assess_triage(
-                    vehicle,
-                    self._applicability,
-                    self._thresholds,
-                    in_repair=vehicle.vehicle_id in in_repair,
-                ),
-                repeat_codes=_repeat_codes(vehicle),
-            )
+            self._fleet_item(vehicle, in_repair=vehicle.vehicle_id in in_repair)
             for vehicle in self._vehicles.list_vehicles()
             if engine_model is None or vehicle.engine_model == engine_model
         ]
@@ -566,6 +600,36 @@ class MechanicService:
         for item in items:
             counts[item.triage.status] += 1
         return FleetOverview(vehicles=tuple(items), counts=counts)
+
+    def _fleet_item(self, vehicle: Vehicle, *, in_repair: bool) -> FleetItem:
+        triage = assess_triage(
+            vehicle, self._applicability, self._thresholds, in_repair=in_repair
+        )
+        delay_cost = None
+        if self._delay_costs is not None and triage.status in (
+            TriageStatus.QUARANTINE,
+            TriageStatus.ATTENTION,
+        ):
+            # При совпадении времени triage берёт последнюю запись с этим временем.
+            latest = max(
+                reversed(vehicle.sessions),
+                key=lambda check: check.checked_at,
+                default=None,
+            )
+            if (
+                latest is not None
+                and latest.status == DiagnosisStatus.ANOMALY
+                and latest.anomaly_type is not None
+            ):
+                delay_cost = self._delay_costs.for_fleet(
+                    latest.anomaly_type, vehicle.engine_model
+                )
+        return FleetItem(
+            vehicle=vehicle,
+            triage=triage,
+            repeat_codes=_repeat_codes(vehicle),
+            delay_cost=delay_cost,
+        )
 
     def audit_list(
         self,

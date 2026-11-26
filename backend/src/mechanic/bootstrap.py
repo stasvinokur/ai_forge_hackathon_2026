@@ -1,14 +1,19 @@
 """Точка сборки и запуска бэкенда."""
 
 import logging
+from asyncio import Lock
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from sqlite3 import Error as SQLiteError
+from weakref import WeakValueDictionary
 
 import httpx
-from fastapi import FastAPI
+import yaml
+from fastapi import Depends, FastAPI
 from pydantic import SecretStr
 
 from mechanic.application.agent import Agent, RefusalPolicy
+from mechanic.application.knowledge import KnowledgeSearchPort
 from mechanic.application.ports import (
     DiagnosticsPort,
     LLMPort,
@@ -18,8 +23,13 @@ from mechanic.application.ports import (
     VehicleRepo,
 )
 from mechanic.application.use_cases.auth import AuthService
+from mechanic.application.use_cases.costs import CostsService
+from mechanic.application.use_cases.delay_costs import DelayCostService
+from mechanic.application.use_cases.market_offers import MarketOffersService
 from mechanic.application.use_cases.mechanic import MechanicService
+from mechanic.application.use_cases.question_quota import DailyQuestionQuota
 from mechanic.domain.models import Role, User
+from mechanic.domain.parts import PartsKits
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
 from mechanic.domain.rules.ticket_policy import UrgencyRule
 from mechanic.domain.rules.triage import TriageThresholds
@@ -28,11 +38,14 @@ from mechanic.infrastructure.auth.jwt_cookie import JwtCookieIssuer
 from mechanic.infrastructure.config_files import (
     DEFAULT_CONFIG_DIR,
     load_applicability,
+    load_delay_cost,
     load_fault_terms,
     load_norms,
+    load_parts_kits,
     load_triage,
     load_urgency,
 )
+from mechanic.infrastructure.data.price_index import EisPriceIndex
 from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
 from mechanic.infrastructure.http.ml import MlHttpClient
 from mechanic.infrastructure.http.searxng import SearxngPartsSearch
@@ -43,16 +56,26 @@ from mechanic.infrastructure.pdf_renderer import PdfPageRenderer
 from mechanic.infrastructure.persistence.auth import SQLiteAuthStore
 from mechanic.infrastructure.persistence.database import Database
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
-from mechanic.infrastructure.rag.embeddings import OllamaEmbeddings
+from mechanic.infrastructure.persistence.prices import SQLiteFleetPriceStore
+from mechanic.infrastructure.persistence.question_quota import SQLiteQuestionQuota
+from mechanic.infrastructure.rag.embeddings import EmbeddingIndexError, OllamaEmbeddings
 from mechanic.infrastructure.rag.hybrid import HybridSearch
+from mechanic.infrastructure.readiness import DependencyReadiness
 from mechanic.infrastructure.settings import Settings
 from mechanic.presentation.api.app import create_app
 from mechanic.presentation.api.auth import router as auth_router
+from mechanic.presentation.api.costs import router as costs_router
+from mechanic.presentation.api.market_offers import router as market_offers_router
 from mechanic.presentation.api.rate_limit import LoginRateLimiter
+from mechanic.presentation.api.readiness import require_workshop_ready
+from mechanic.presentation.api.readiness import router as readiness_router
 from mechanic.presentation.api.workshop import chief_router
 from mechanic.presentation.api.workshop import router as workshop_router
 
 logger = logging.getLogger(__name__)
+_INDEX_DIR = DEFAULT_CONFIG_DIR.parent / "data" / "index"
+_PRICES_DIR = DEFAULT_CONFIG_DIR.parent / "data" / "prices"
+_MANUALS_CONFIG = DEFAULT_CONFIG_DIR / "manuals.yaml"
 
 
 @asynccontextmanager
@@ -83,26 +106,34 @@ def build_refusal_policy(settings: Settings) -> RefusalPolicy:
     )
 
 
+def _load_knowledge(
+    embedder: OllamaEmbeddings,
+) -> tuple[HybridSearch, IndexedManualPages]:
+    return (
+        HybridSearch(_INDEX_DIR, _MANUALS_CONFIG, embedder),
+        IndexedManualPages(_INDEX_DIR / "chunks.jsonl", _MANUALS_CONFIG),
+    )
+
+
 def _assemble_agent(
     vehicles: VehicleRepo,
     diagnostics: DiagnosticsPort,
     llm: LLMPort,
-    embedder: OllamaEmbeddings,
+    knowledge: KnowledgeSearchPort,
+    pages: IndexedManualPages,
     applicability: ApplicabilityMatrix,
     thresholds: TriageThresholds,
     urgency_rules: Mapping[str, UrgencyRule],
     refusal_policy: RefusalPolicy,
+    parts_kits: PartsKits,
     *,
     parts_search: PartsSearchPort | None = None,
     store: MechanicStore | None = None,
 ) -> Agent:
-    index = DEFAULT_CONFIG_DIR.parent / "data" / "index"
-    manuals = DEFAULT_CONFIG_DIR / "manuals.yaml"
-    pages = IndexedManualPages(index / "chunks.jsonl", manuals)
     return Agent(
         vehicles=vehicles,
         diagnostics=diagnostics,
-        knowledge=HybridSearch(index, manuals, embedder),
+        knowledge=knowledge,
         pages=pages,
         llm=llm,
         manuals_by_engine=pages.manuals_by_engine,
@@ -111,6 +142,7 @@ def _assemble_agent(
         thresholds=thresholds,
         urgency_rules=urgency_rules,
         norms=load_norms(),
+        parts_kits=parts_kits,
         refusal_policy=refusal_policy,
         parts_search=parts_search,
         store=store,
@@ -125,17 +157,20 @@ async def build_agent(
         httpx.AsyncClient(base_url=settings.mock_ml_url) as ml_client,
         _agent_resources(settings) as (llm, embedder, parts_search),
     ):
+        knowledge, pages = _load_knowledge(embedder)
         yield _assemble_agent(
             JsonVehicleRepo(settings.vehicles_path),
             MlHttpClient(ml_client),
             llm,
-            embedder,
+            knowledge,
+            pages,
             load_applicability(),
             load_triage(),
             load_urgency(),
             refusal_policy
             if refusal_policy is not None
             else build_refusal_policy(settings),
+            load_parts_kits(),
             parts_search=parts_search,
         )
 
@@ -167,31 +202,37 @@ def build_app(
     llm: LLMPort | None = None,
     ml_transport: httpx.AsyncBaseTransport | None = None,
     toir_transport: httpx.AsyncBaseTransport | None = None,
+    readiness_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config = settings if settings is not None else Settings()
+        app.state.allowed_origins = config.api_origins
+        app.state.workshop_ready = False
         database = Database(config.database_path)
-        database.initialize()
         store = SQLiteAuthStore(database)
+        mechanic_store = SQLiteMechanicStore(database)
         hasher = Argon2Hasher()
-        _seed_users(config, store, hasher)
+        try:
+            database.initialize()
+            _seed_users(config, store, hasher)
+            mechanic_store.recover_stale_sending()
+        except (OSError, SQLiteError, RuntimeError) as error:
+            logger.error("Не удалось подготовить SQLite (%s).", type(error).__name__)
+            database_ready = False
+        else:
+            database_ready = True
 
-        tokens = JwtCookieIssuer(config.auth_secret) if config.auth_secret else None
-        if tokens is None:
+        tokens = (
+            JwtCookieIssuer(config.auth_secret)
+            if database_ready and config.auth_secret
+            else None
+        )
+        if config.auth_secret is None:
             logger.warning("Вход в систему недоступен, поскольку AUTH_SECRET не задан.")
         app.state.auth = AuthService(store, hasher, tokens, store)
         app.state.login_rate_limiter = LoginRateLimiter()
 
-        mechanic_store = SQLiteMechanicStore(database)
-        mechanic_store.recover_stale_sending()
-        app.state.page_renderer = PdfPageRenderer(
-            DEFAULT_CONFIG_DIR.parent / "data" / "manuals"
-        )
-        vehicles = JsonVehicleRepo(config.vehicles_path)
-        applicability = load_applicability()
-        thresholds = load_triage()
-        urgency_rules = load_urgency()
         async with (
             httpx.AsyncClient(
                 base_url=config.mock_ml_url, transport=ml_transport
@@ -199,9 +240,66 @@ def build_app(
             httpx.AsyncClient(
                 base_url=config.mock_toir_url, transport=toir_transport
             ) as toir_client,
+            httpx.AsyncClient(
+                timeout=1.0, transport=readiness_transport
+            ) as readiness_client,
             _agent_resources(config, llm) as (chat_model, embedder, parts_search),
         ):
+            try:
+                knowledge, pages = _load_knowledge(embedder)
+            except (
+                OSError,
+                ValueError,
+                LookupError,
+                TypeError,
+                EmbeddingIndexError,
+                yaml.YAMLError,
+            ) as error:
+                logger.error(
+                    "Не удалось загрузить индекс знаний (%s).", type(error).__name__
+                )
+                knowledge = pages = None
+
+            benchmarks = EisPriceIndex(_PRICES_DIR)
+            app.state.readiness = DependencyReadiness(
+                database if database_ready else None,
+                lambda: knowledge.chunk_count if knowledge is not None else 0,
+                ml_client,
+                toir_client,
+                readiness_client,
+                config,
+                prices_available=benchmarks.available,
+            )
+            if not database_ready or knowledge is None or pages is None:
+                yield
+                return
+
+            app.state.question_quota = DailyQuestionQuota(
+                SQLiteQuestionQuota(database), config.daily_question_limit
+            )
+            app.state.page_renderer = PdfPageRenderer(
+                DEFAULT_CONFIG_DIR.parent / "data" / "manuals"
+            )
+            vehicles = JsonVehicleRepo(config.vehicles_path)
+            parts_kits = load_parts_kits()
+            delay_costs = DelayCostService(load_delay_cost(), benchmarks)
+            costs = CostsService(
+                vehicles,
+                mechanic_store,
+                SQLiteFleetPriceStore(database),
+                benchmarks,
+                parts_kits,
+                delay_costs,
+            )
+            app.state.costs = costs
+            applicability = load_applicability()
+            thresholds = load_triage()
+            urgency_rules = load_urgency()
             diagnostics = MlHttpClient(ml_client)
+            app.state.market_offers = MarketOffersService(
+                vehicles, mechanic_store, parts_kits, costs, parts_search
+            )
+            app.state.market_offer_locks = WeakValueDictionary[str, Lock]()
             app.state.mechanic = MechanicService(
                 vehicles=vehicles,
                 diagnostics=diagnostics,
@@ -209,11 +307,13 @@ def build_app(
                     vehicles,
                     diagnostics,
                     chat_model,
-                    embedder,
+                    knowledge,
+                    pages,
                     applicability,
                     thresholds,
                     urgency_rules,
                     build_refusal_policy(config),
+                    parts_kits,
                     parts_search=parts_search,
                     store=mechanic_store,
                 ),
@@ -222,13 +322,17 @@ def build_app(
                 applicability=applicability,
                 thresholds=thresholds,
                 urgency_rules=urgency_rules,
+                parts_kits=parts_kits,
+                delay_costs=delay_costs,
             )
+            app.state.workshop_ready = True
             yield
 
     app = create_app(lifespan=lifespan)
     app.include_router(auth_router)
-    app.include_router(workshop_router)
-    app.include_router(chief_router)
+    app.include_router(readiness_router)
+    for router in (workshop_router, chief_router, costs_router, market_offers_router):
+        app.include_router(router, dependencies=[Depends(require_workshop_ready)])
     return app
 
 
