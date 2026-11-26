@@ -24,9 +24,11 @@ from openai.types.chat import (
 )
 from pydantic import BaseModel, ValidationError
 
-from mechanic.application.errors import ContractError, ExternalServiceError
+from mechanic.application.agent.tools import validation_detail
+from mechanic.application.errors import ContractError
 from mechanic.application.ports import (
     LLMMessage,
+    LLMRequestError,
     LLMResult,
     LLMTool,
     LLMToolCall,
@@ -46,7 +48,7 @@ class OllamaResult(LLMResult):
     attempt_usages: tuple[LLMUsage | None, ...]
 
 
-class OllamaRequestError(ExternalServiceError):
+class OllamaRequestError(LLMRequestError):
     """Ошибка запроса с данными о расходе по каждой попытке."""
 
     attempt_usages: tuple[LLMUsage | None, ...] = ()
@@ -66,7 +68,7 @@ def _encode_message(message: LLMMessage) -> ChatCompletionMessageParam:
     if message["role"] == "assistant":
         return {
             "role": "assistant",
-            "content": message["content"],
+            "content": message["content"] or "",
             "tool_calls": [
                 {
                     "id": call.id,
@@ -139,14 +141,7 @@ def _final_answer_error(
     try:
         schema.model_validate_json(calls[0].arguments, strict=True)
     except ValidationError as error:
-        # Пересылаем только коды ошибок и имена полей из схемы.
-        problems: set[str] = set()
-        for item in error.errors(include_input=False):
-            code = item["type"]
-            field = item["loc"][0] if item["loc"] else None
-            problems.add(f"{field} ({code})" if field in schema.model_fields else code)
-        details = ", ".join(sorted(problems))
-        return f"Аргументы final_answer не прошли проверку ({details})."
+        return f"Аргументы final_answer не прошли проверку ({validation_detail(error, schema)})."
     return None
 
 
@@ -203,6 +198,7 @@ class OllamaOpenAICompatLLM:
     ) -> OllamaResult:
         start = perf_counter()
         attempts: list[LLMUsage | None] = []
+        validation_errors: list[str] = []
         final_tool = next((tool for tool in tools if tool.name == _FINAL_ANSWER), None)
         try:
             while True:
@@ -216,15 +212,23 @@ class OllamaOpenAICompatLLM:
                     message if message is not None else (None, (), 0)
                 )
 
-                if tool_choice != _FINAL_ANSWER and not any(
-                    call.name == _FINAL_ANSWER for call in calls
-                ):
-                    break
+                if tool_choice != _FINAL_ANSWER:
+                    if tool_count != len(calls) or len(
+                        {call.id for call in calls}
+                    ) != len(calls):
+                        raise OllamaContractError(
+                            "Ollama вернул некорректный набор вызовов."
+                        )
+                    # Смешанный раунд принадлежит агенту: он сначала вернёт модели
+                    # результаты всех вызовов в исходном порядке.
+                    if len(calls) != 1 or calls[0].name != _FINAL_ANSWER:
+                        break
                 if final_tool is None:
                     raise OllamaContractError("Инструмент final_answer не объявлен.")
                 error = _final_answer_error(calls, tool_count, final_tool.parameters)
                 if error is None:
                     break
+                validation_errors.append(error)
                 if len(attempts) == 2:
                     raise OllamaContractError(
                         f"Ollama не исправил итоговый ответ. {error}"
@@ -233,13 +237,19 @@ class OllamaOpenAICompatLLM:
                 # Невалидный JSON предыдущего вызова нельзя проигрывать в истории.
                 correction: LLMMessage = {
                     "role": "user",
-                    "content": f"{error} Вызови только final_answer с аргументами по схеме.",
+                    "content": (
+                        f"{error} Вызови только final_answer с аргументами по схеме. "
+                        "Для direct заполни только sections.answer. "
+                        "Для diagnostic заполни sections.observations и нужные разделы."
+                    ),
                 }
                 messages = [*messages, correction]
                 tools = [final_tool]
                 tool_choice = _FINAL_ANSWER
         except OllamaRequestError as error:
             error.attempt_usages = tuple(attempts)
+            error.usage = _total_usage(attempts)
+            error.error_detail = " ".join(dict.fromkeys(validation_errors)) or None
             raise
 
         return OllamaResult(
@@ -248,6 +258,7 @@ class OllamaOpenAICompatLLM:
             _total_usage(attempts),
             (perf_counter() - start) * 1000,
             tuple(attempts),
+            error_detail=" ".join(dict.fromkeys(validation_errors)) or None,
         )
 
     async def _complete(

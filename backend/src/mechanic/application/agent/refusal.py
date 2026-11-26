@@ -32,12 +32,22 @@ class Refusal:
     reference: ManualPage | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ComponentAnswer:
+    message: str
+    reference: ManualPage
+
+
 INSUFFICIENT_DATA = Refusal(
     "insufficient_data", "Данных недостаточно. Проведите осмотр и дефектовку узла."
 )
 LOW_RELEVANCE = Refusal(
     "low_relevance",
     "В руководстве не нашлось достаточно подходящих сведений. Проведите осмотр и дефектовку узла.",
+)
+OPERATION_DATA_MISSING = Refusal(
+    "insufficient_data",
+    "Данных недостаточно, чтобы разрешить перегон. Решение принимает главный механик.",
 )
 
 
@@ -53,7 +63,7 @@ class RefusalPolicy:
         manuals_by_engine: Mapping[str, frozenset[str]],
         matrix: ApplicabilityMatrix,
         fault_terms: Mapping[str, FaultTerms],
-    ) -> Refusal | None:
+    ) -> Refusal | ComponentAnswer | None:
         known_engines = {name.casefold() for name in manuals_by_engine}
         mentioned = {
             f"{match['known'] or match['make']}-{match['model'] or match['other']}".casefold()
@@ -73,9 +83,15 @@ class RefusalPolicy:
             if applicability.applicable:
                 continue
             terms = fault_terms.get(code)
-            if code in codes or (
-                terms is not None and _mentions_node(question, terms, engine)
-            ):
+            if code in codes:
+                return self.check_applicability(engine, code, matrix)
+            if terms is not None and _mentions_node(question, terms, engine):
+                # Вопрос о проверке узла допускает справочный ответ о комплектации.
+                # Запрос неприменимого норматива и явный код требуют отказа.
+                if applicability.ref and re.search(
+                    r"\bкак\s+(?:можно\s+)?проверить\b", question, re.IGNORECASE
+                ):
+                    return ComponentAnswer(applicability.reason, applicability.ref)
                 return self.check_applicability(engine, code, matrix)
         return None
 
