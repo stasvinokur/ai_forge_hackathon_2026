@@ -22,6 +22,8 @@ YANDEX_DOWNLOAD_API = "https://cloud-api.yandex.net/v1/disk/public/resources/dow
 class Manual(TypedDict):
     doc_id: str
     filename: str
+    designation: str
+    engines: list[str]
     pages: int
     sha256: str
 

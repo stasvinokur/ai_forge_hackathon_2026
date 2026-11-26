@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := dev
-.PHONY: mocks mocks-stop mocks-test backend frontend dev lint test check-llm manuals index-pages
+.PHONY: mocks mocks-stop mocks-test backend frontend dev lint test check-llm manuals index-pages index-chunks index-embeddings index search eval-retrieval
 
 UV_RUN = uv run --no-env-file
 BACKEND_RUN = $(UV_RUN) --locked
@@ -91,3 +91,20 @@ manuals:
 
 index-pages: manuals
 	cd backend && $(BACKEND_RUN) python ../scripts/build_index.py pages
+
+index-chunks:
+	cd backend && $(BACKEND_RUN) python ../scripts/build_index.py chunks
+
+index-embeddings:
+	cd backend && uv run --locked python ../scripts/build_index.py embeddings
+
+index:
+	$(MAKE) index-pages
+	$(MAKE) index-chunks
+	$(MAKE) index-embeddings
+
+search:
+	cd backend && uv run --locked mechanic-search --engine "$(ENGINE)" "$(Q)"
+
+eval-retrieval:
+	cd backend && uv run --locked python ../eval/run_eval.py --mode retrieval

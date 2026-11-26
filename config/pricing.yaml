@@ -1,0 +1,16 @@
+# USD за 1 млн токенов. Оценка по стандартным ставкам Ollama Cloud.
+deepseek-v4.1-flash:cloud:
+  input_per_million: '0.30'
+  cached_input_per_million: '0.006'
+  output_per_million: '1.20'
+  source: https://ollama.com/pricing
+deepseek-v4-pro:cloud:
+  input_per_million: '1.32'
+  cached_input_per_million: '0.044'
+  output_per_million: '3.96'
+  source: https://ollama.com/pricing
+gpt-oss:120b-cloud:
+  input_per_million: '0.15'
+  cached_input_per_million: '0.014'
+  output_per_million: '0.60'
+  source: https://ollama.com/pricing
