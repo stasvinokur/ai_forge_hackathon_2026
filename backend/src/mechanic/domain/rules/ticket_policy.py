@@ -1,0 +1,181 @@
+"""Сборка, проверка и переходы состояния заявки."""
+
+import re
+from collections.abc import Mapping, Sequence
+
+from pydantic import BaseModel
+
+from mechanic.domain.models import (
+    Diagnosis,
+    DiagnosisStatus,
+    Evidence,
+    NonEmptyText,
+    TicketDraft,
+    TicketRequest,
+    TicketState,
+    Urgency,
+    Vehicle,
+    VerdictColor,
+)
+from mechanic.domain.rules.applicability import ApplicabilityMatrix
+from mechanic.domain.rules.injection import sanitize_external_text
+from mechanic.domain.rules.numbers import extract_quantities
+from mechanic.domain.rules.triage import TriageThresholds, assess_verdict
+
+_TRANSITIONS = {
+    TicketState.DRAFT: frozenset({TicketState.APPROVED}),
+    TicketState.APPROVED: frozenset({TicketState.SENDING}),
+    TicketState.SENDING: frozenset(
+        {TicketState.CREATED, TicketState.FAILED, TicketState.UNKNOWN}
+    ),
+}
+
+
+class TicketPolicyError(ValueError):
+    """Нельзя оформить заявку или изменить её состояние."""
+
+
+class UrgencyRule(BaseModel, frozen=True):
+    urgency: Urgency
+    reason: NonEmptyText
+
+
+def recommend_urgency(
+    anomaly_type: str, rules: Mapping[str, UrgencyRule]
+) -> UrgencyRule:
+    return rules.get(anomaly_type) or UrgencyRule(
+        urgency=Urgency.MEDIUM, reason="Для этого кода предусмотрена обычная срочность."
+    )
+
+
+def _eligible_code(
+    vehicle: Vehicle,
+    diagnosis: Diagnosis,
+    matrix: ApplicabilityMatrix,
+    thresholds: TriageThresholds,
+    inspection_confirmed: bool,
+) -> str:
+    if diagnosis.vehicle_id != vehicle.vehicle_id:
+        raise TicketPolicyError("Проверка относится к другой машине.")
+    if diagnosis.status == DiagnosisStatus.NORMAL:
+        raise TicketPolicyError("Проверка не выявила дефект. Заявка недоступна.")
+    if diagnosis.status == DiagnosisStatus.CHECK_FAILED:
+        raise TicketPolicyError(
+            "Проверка не состоялась. Повторите запись перед оформлением заявки."
+        )
+    code = diagnosis.anomaly_type
+    if code is None:
+        raise TicketPolicyError("В проверке нет кода отклонения. Заявка недоступна.")
+
+    verdict = assess_verdict(vehicle, diagnosis, matrix, thresholds)
+    if verdict.color == VerdictColor.GREY:
+        raise TicketPolicyError(verdict.reasons[0])
+    if verdict.color == VerdictColor.YELLOW_PRELIMINARY and not inspection_confirmed:
+        raise TicketPolicyError("Подтвердите, что осмотр выявил дефект.")
+    return code
+
+
+def build_ticket_request(
+    vehicle: Vehicle,
+    diagnosis: Diagnosis,
+    *,
+    matrix: ApplicabilityMatrix,
+    thresholds: TriageThresholds,
+    urgency_rules: Mapping[str, UrgencyRule],
+    cited_evidence: Sequence[Evidence],
+    conclusion: str,
+    operations: Sequence[str],
+    spare_parts: Sequence[str] = (),
+    inspection_confirmed: bool = False,
+) -> TicketRequest:
+    """Собирает поля заявки из диагноза, правил и выбранных источников."""
+    code = _eligible_code(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
+    references = tuple(
+        dict.fromkeys(ref for chunk in cited_evidence for ref in chunk.references)
+    )
+    if not references:
+        raise TicketPolicyError("Для заявки нужна ссылка на руководство.")
+    request = TicketRequest(
+        vehicle_id=diagnosis.vehicle_id,
+        session_id=diagnosis.session_id,
+        anomaly_type=code,
+        conclusion=conclusion,
+        urgency=recommend_urgency(code, urgency_rules).urgency,
+        operations=tuple(operations),
+        spare_parts=tuple(spare_parts),
+        references=references,
+    )
+    _validate_sources(request, cited_evidence)
+    return request
+
+
+def validate_ticket_request(
+    request: TicketRequest,
+    vehicle: Vehicle,
+    diagnosis: Diagnosis,
+    *,
+    matrix: ApplicabilityMatrix,
+    thresholds: TriageThresholds,
+    urgency_rules: Mapping[str, UrgencyRule],
+    cited_evidence: Sequence[Evidence],
+    inspection_confirmed: bool = False,
+) -> None:
+    """Проверяет данные сохранённого черновика перед отправкой."""
+    code = _eligible_code(vehicle, diagnosis, matrix, thresholds, inspection_confirmed)
+    if (request.vehicle_id, request.session_id) != (
+        diagnosis.vehicle_id,
+        diagnosis.session_id,
+    ):
+        raise TicketPolicyError("Заявка относится к другой машине или проверке.")
+    if request.anomaly_type != code:
+        raise TicketPolicyError("Код в заявке не совпадает с кодом в проверке.")
+    if request.urgency != recommend_urgency(code, urgency_rules).urgency:
+        raise TicketPolicyError(
+            "Срочность заявки не совпадает со срочностью для этого кода."
+        )
+    _validate_sources(request, cited_evidence)
+
+
+def _validate_sources(
+    request: TicketRequest, cited_evidence: Sequence[Evidence]
+) -> None:
+    cited_refs = set(request.references)
+    known_refs = {ref for chunk in cited_evidence for ref in chunk.references}
+    if not cited_refs or not cited_refs <= known_refs:
+        raise TicketPolicyError(
+            "В заявке есть ссылка, которой нет среди выбранных фрагментов руководства."
+        )
+    if not request.spare_parts:
+        return
+
+    texts = [
+        sanitize_external_text(chunk.text).text
+        for chunk in cited_evidence
+        if cited_refs.intersection(chunk.references)
+    ]
+    for designation in request.spare_parts:
+        pattern = re.compile(
+            rf"(?<!\w)(?<!\w[-./]){re.escape(designation)}(?!\w|[-./]\w)"
+        )
+        if not any(_contains_designation(text, pattern) for text in texts):
+            raise TicketPolicyError(
+                "Обозначение запчасти не найдено в процитированных фрагментах руководства."
+            )
+
+
+def _contains_designation(text: str, pattern: re.Pattern[str]) -> bool:
+    quantities = extract_quantities(text)
+    return any(
+        all(
+            match.end() <= number.start or match.start() >= number.end
+            for number in quantities
+        )
+        for match in pattern.finditer(text)
+    )
+
+
+def transition_ticket(draft: TicketDraft, state: TicketState) -> TicketDraft:
+    """Применяет очередной переход к неизменяемому снимку черновика."""
+    if state not in _TRANSITIONS.get(draft.state, frozenset()):
+        raise TicketPolicyError("Заявку нельзя перевести в выбранное состояние.")
+    return draft.model_copy(update={"state": state})
