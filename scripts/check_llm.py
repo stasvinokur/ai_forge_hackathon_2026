@@ -91,7 +91,7 @@ def request_tool_call(
     return "модель не вернула ожидаемый вызов инструмента"
 
 
-def report(label: str, check: Callable[[], str | None]) -> bool:
+def report(label: str, check: Callable[[], str | None], *, optional: bool = False) -> bool:
     try:
         failure = check()
     except httpx.HTTPStatusError as error:
@@ -116,8 +116,8 @@ def report(label: str, check: Callable[[], str | None]) -> bool:
     if failure is None:
         print(f"OK   {label}")
         return True
-    print(f"FAIL {label} — {failure}")
-    return False
+    print(f"{'WARN' if optional else 'FAIL'} {label} — {failure}")
+    return optional
 
 
 def main() -> int:
@@ -134,12 +134,13 @@ def main() -> int:
                     lambda: check_local(client, settings),
                 ),
                 report(
-                    "Облако Ollama (прямой вызов инструмента и usage)",
-                    lambda: check_cloud(client, settings),
+                    "Выбранный маршрут чата (LLM_MODEL через LLM_BASE_URL)",
+                    lambda: check_tool_call(client, settings),
                 ),
                 report(
-                    "Вызов инструмента (LLM_MODEL через LLM_BASE_URL)",
-                    lambda: check_tool_call(client, settings),
+                    "Прямой вызов облака Ollama (инструмент и usage)",
+                    lambda: check_cloud(client, settings),
+                    optional=True,
                 ),
             ]
     except Exception:  # noqa: BLE001

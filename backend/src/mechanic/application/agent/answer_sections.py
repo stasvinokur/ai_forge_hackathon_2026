@@ -61,6 +61,8 @@ _GENERIC_TERMS = term_keys(
     "менее ниже номинальной"
 )
 _EXCERPT_LIMIT = 160
+SIMPLIFIED_STEP_LIMIT = 300
+SIMPLIFIED_STEP_COUNT = 3
 
 
 class _Part(NamedTuple):
@@ -78,6 +80,40 @@ class CheckedSections(NamedTuple):
     @property
     def ok(self) -> bool:
         return not (self.unsupported or self.unknown)
+
+
+def operation_excerpts(
+    evidence: Iterable[Evidence], *, question: str = "", nodes: Sequence[str] = ()
+) -> tuple[tuple[Evidence, str], ...]:
+    generic = _GENERIC_TERMS | term_keys(
+        "какие какой сколько этот вопрос можно нужно показать инструкция шум низкое "
+        "проверить проверку осмотреть осмотра начинать начать"
+    )
+    questions = term_keys(question) - generic
+    node_keys = [term_keys(node) - generic for node in nodes]
+    patterns = _OPERATIONS[2:] if nodes else _OPERATIONS
+    operations = [pattern for pattern in patterns if pattern.search(question)]
+    candidates = []
+    seen = set()
+    for item in evidence:
+        text = sanitize_external_text(item.text).text
+        for sentence in _EXCERPT_SENTENCE.split(text):
+            quote = sentence.strip()
+            if not quote or len(quote) > SIMPLIFIED_STEP_LIMIT or quote in seen:
+                continue
+            keys = term_keys(quote)
+            relevance = len(keys & questions)
+            if operations and not any(pattern.search(quote) for pattern in operations):
+                continue
+            if node_keys:
+                if not any(node and node <= keys for node in node_keys):
+                    continue
+            elif not questions or relevance < min(2, len(questions)):
+                continue
+            seen.add(quote)
+            candidates.append((relevance, item, quote))
+    candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+    return tuple((item, quote) for _, item, quote in candidates[:SIMPLIFIED_STEP_COUNT])
 
 
 def with_check_norms(

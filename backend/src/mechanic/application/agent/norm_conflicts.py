@@ -34,6 +34,13 @@ _TORQUE_QUESTIONS = (
         re.IGNORECASE,
     ),
 )
+_BEARING_TORQUE = re.compile(
+    rf"\b(?:{_TORQUE}|сколько\s+(?:при[её]м\w*|проход\w*|этап\w*))\b", re.IGNORECASE
+)
+_MAIN_BEARING = re.compile(
+    rf"\b(?:{_BEARING_CAP}|коренн\w*\s+(?:опор\w*|подшипник\w*))\b", re.IGNORECASE
+)
+_TIE = re.compile(r"\b(?:стяжн\w*|горизонтальн\w*)\b", re.IGNORECASE)
 
 
 def requested_bearing_parameter(question: str) -> str | None:
@@ -42,7 +49,15 @@ def requested_bearing_parameter(question: str) -> str | None:
         for pattern in _TORQUE_QUESTIONS
         for match in pattern.finditer(question)
     }
-    return matches.pop() if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches.pop()
+    if (
+        not matches
+        and _MAIN_BEARING.search(question)
+        and _BEARING_TORQUE.search(question)
+    ):
+        return _TIE_BOLTS if _TIE.search(question) else _MAIN_BOLTS
+    return None
 
 
 def matching_quote(evidence: Evidence, quote: str) -> bool:
@@ -81,8 +96,14 @@ class SourcedNorm(NamedTuple):
             "unit": self.norm.unit,
             "designation": self.source.designation,
             "pdf_page": self.norm.ref.page,
-            "condition": self.norm.conditions,
+            "condition": self.condition,
         }
+
+    @property
+    def condition(self) -> str:
+        return self.norm.conditions.replace(
+            "не менее, чем в три приема", "не менее чем в три приёма"
+        )
 
 
 def sourced_norms(
@@ -96,6 +117,10 @@ def sourced_norms(
         for source in by_page.get((norm.ref.doc_id, norm.ref.page), ()):
             if norm.engine not in source.engines or not matching_quote(
                 source, norm.quote
+            ):
+                continue
+            if norm.compare_across_conditions and not matching_quote(
+                source, norm.conditions
             ):
                 continue
             entry = SourcedNorm(norm, source)
@@ -130,7 +155,7 @@ def conflict_text(entries: tuple[SourcedNorm, ...]) -> str:
         "| --- | --- | --- | --- |",
         *(
             f"| {entry.value} {entry.norm.unit} | {entry.source.designation} | "
-            f"{entry.norm.ref.page} | {entry.norm.conditions} |"
+            f"{entry.norm.ref.page} | {entry.condition} |"
             for entry in entries
         ),
     ]

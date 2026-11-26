@@ -29,7 +29,12 @@ from mechanic.application.ports import (
     PartsSearchPort,
     VehicleRepo,
 )
-from mechanic.application.records import CheckContext, PartsOffer, PartsOffers
+from mechanic.application.records import (
+    CheckContext,
+    PartsOffer,
+    PartsOffers,
+    answer_text,
+)
 from mechanic.application.vehicle_checks import resolve_check
 from mechanic.domain.models import (
     Diagnosis,
@@ -45,6 +50,8 @@ from mechanic.domain.models import (
 from mechanic.domain.norms import Norm
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
 from mechanic.domain.rules.injection import sanitize_diagnosis, sanitize_external_text
+from mechanic.domain.rules.numbers import extract_quantities
+from mechanic.domain.rules.privacy import mask_sensitive_text
 from mechanic.domain.rules.ticket_policy import (
     TicketBlockReason,
     TicketPolicyError,
@@ -56,7 +63,13 @@ from mechanic.domain.rules.ticket_policy import (
 from mechanic.domain.rules.triage import TriageThresholds, assess_verdict
 from mechanic.domain.rules.verifier import verify_answer
 
-from .answer_sections import check_sections, with_check_norms
+from .answer_sections import (
+    SIMPLIFIED_STEP_COUNT,
+    SIMPLIFIED_STEP_LIMIT,
+    check_sections,
+    operation_excerpts,
+    with_check_norms,
+)
 from .events import AgentEvent, VerdictSnapshot, evidence_citations
 from .norm_conflicts import (
     SourcedNorm,
@@ -79,7 +92,6 @@ from .refusal import (
     Refusal,
     RefusalPolicy,
 )
-from .source_terms import term_keys
 from .tools import (
     DIRECT_FINAL_ANSWER,
     FINAL_ANSWER,
@@ -249,6 +261,7 @@ class Agent:
             yield _done(0, LLMUsage(0, 0, 0, Decimal(0)))
             return
 
+        question = mask_sensitive_text(question)
         draft_requested = draft_requested or _requests_draft(question)
         operational = asks_about_operation(question)
         turn = _Turn(
@@ -269,7 +282,7 @@ class Agent:
                 async for event in self._run(
                     turn, question, cached_check, announce_check
                 ):
-                    yield _with_parts_context(turn, event)
+                    yield self._publish(turn, event)
             except LLMRequestError as error:
                 unavailable = isinstance(error, LLMUnavailableError)
                 if unavailable or (
@@ -278,12 +291,27 @@ class Agent:
                     and not turn.diagnosis_attempted
                 ):
                     async for event in self._fallback(turn, question):
-                        yield _with_parts_context(turn, event)
+                        yield self._publish(turn, event)
                 if not unavailable:
                     raise
         except (ExternalServiceError, NotFound) as error:
             yield AgentEvent("error", {"message": str(error)})
         yield _done(turn.rounds, turn.usage, turn.error_details)
+
+    def _numeric_engine_refusal(self, turn: _Turn, text: str) -> Refusal | None:
+        if not extract_quantities(text):
+            return None
+        return self._refusal_policy.check_engine(
+            text, turn.context.engine, self._manuals_by_engine
+        )
+
+    def _publish(self, turn: _Turn, event: AgentEvent) -> AgentEvent:
+        sections = event.data.get("sections") if event.event == "answer" else None
+        if isinstance(sections, dict) and (
+            refusal := self._numeric_engine_refusal(turn, answer_text(sections))
+        ):
+            return self._refusal_answer(turn, refusal)
+        return _with_parts_context(turn, event)
 
     async def _run(
         self,
@@ -361,7 +389,11 @@ class Agent:
             if kind == "diagnostic"
             else "заполни только sections.answer и начни с ответа на вопрос"
         )
-        instructions = f"Вид ответа на этот ход — {kind}, {sections}."
+        instructions = (
+            f"Вид ответа на этот ход — {kind}, {sections}. "
+            "В ответе используй только строки источника для двигателя машины. "
+            "Не упоминай другие двигатели, даже если они перечислены рядом в руководстве."
+        )
         reference_question = not (turn.operational or turn.diagnostic) and bool(
             _REFERENCE_CONDITION.search(question)
         )
@@ -889,8 +921,11 @@ class Agent:
             raise _ToolRejected("Сначала получите результат выбранной проверки.")
         if turn.draft is not None:
             return _ToolResult({"draft_id": turn.draft.draft_id})
+        text = "\n".join((args.conclusion, *args.operations))
+        if refusal := self._numeric_engine_refusal(turn, text):
+            raise _ToolRejected(refusal.message)
         verification = verify_answer(
-            "\n".join((args.conclusion, *args.operations)),
+            text,
             cited_chunk_ids=args.evidence_ids,
             evidence=turn.evidence.values(),
         )
@@ -936,10 +971,15 @@ class Agent:
             yield _with_simplified_notice(self._operation_answer(turn, question))
             return
         if not turn.diagnostic or context.session_id is None:
-            fragments = await self._fallback_reference(turn, question)
+            excerpts = await self._fallback_reference(turn, question)
             answer = (
-                _direct_answer(_quoted_fragments(fragments), fragments)
-                if fragments
+                _direct_answer(
+                    "\n\n".join(
+                        f"> {' '.join(quote.split())}" for _, quote in excerpts
+                    ),
+                    tuple({item.chunk_id: item for item, _ in excerpts}.values()),
+                )
+                if excerpts
                 else self._refusal_answer(turn, INSUFFICIENT_DATA)
             )
             yield _with_simplified_notice(answer)
@@ -960,25 +1000,35 @@ class Agent:
         assert check is not None
         code = check.diagnosis.anomaly_type
         terms = self._fault_terms.get(code) if code else None
-        fragments: tuple[Evidence, ...] = ()
+        excerpts: tuple[tuple[Evidence, str], ...] = ()
         norms: tuple[SourcedNorm, ...] = ()
         engine = context.engine
         if code and terms:
-            query = " ".join((*terms.common, *terms.by_engine.get(engine, ())))
+            nodes = (*terms.common, *terms.by_engine.get(engine, ()))
             norms = tuple(
                 sourced_norms(
                     self._applicable_norms(engine, code), turn.evidence.values()
                 )
             )
-            yield AgentEvent("tool_started", {"tool": "search_manual"})
-            fragments = await self._find(turn, query, k=3)
+            if not norms:
+                yield AgentEvent("tool_started", {"tool": "search_manual"})
+                fragments = await self._find(turn, " ".join(nodes), k=5)
+                excerpts = operation_excerpts(fragments, nodes=nodes)
+
+        evidence = {
+            item.chunk_id: item
+            for item in (
+                *(entry.source for entry in norms),
+                *(item for item, _ in excerpts),
+            )
+        }
 
         allowed, reason = self._ticket_availability(turn, check)
         if (
             turn.draft_requested
             and turn.draft is None
             and terms
-            and fragments
+            and evidence
             and allowed
         ):
             node = "система смазки" if code == "F02" else terms.common[0]
@@ -988,7 +1038,7 @@ class Agent:
                     DraftTicketArgs(
                         conclusion=f"По проверке выявлено отклонение {code}. Требуется осмотр узла.",
                         operations=(f"Осмотр/дефектовка узла «{node}».",),
-                        evidence_ids=(fragments[0].chunk_id,),
+                        evidence_ids=(next(iter(evidence)),),
                     ),
                 )
             except (_ToolRejected, TicketPolicyError) as error:
@@ -1006,18 +1056,9 @@ class Agent:
             draft_message = None
 
         checks = [
-            f"{entry.norm.conditions} {entry.norm.parameter.capitalize()} — "
-            f"{entry.value} {entry.norm.unit}."
-            for entry in norms
+            "\n".join(f"> {line}" for line in quote.splitlines())
+            for _, quote in excerpts
         ]
-        if fragments:
-            checks.append(_quoted_fragments(fragments))
-        evidence = tuple(
-            {
-                item.chunk_id: item
-                for item in (*fragments, *(entry.source for entry in norms))
-            }.values()
-        )
         sections = AnswerSections(
             observations=" ".join(check.verdict.reasons),
             checks="\n\n".join(checks) or None,
@@ -1026,18 +1067,29 @@ class Agent:
         answer = FinalAnswerArgs(
             kind="diagnostic",
             sections=sections,
-            evidence_ids=tuple(item.chunk_id for item in evidence),
+            evidence_ids=tuple(evidence),
         )
-        checked = check_sections(answer, evidence)
+        checked = with_check_norms(check_sections(answer, evidence.values()), norms)
+        result = checked.sections.get("checks")
+        if isinstance(result, dict) and isinstance(steps := result.get("steps"), list):
+            bounded_steps: list[JsonValue] = [
+                step
+                for step in steps
+                if isinstance(step, dict)
+                and len(str(step["text"])) <= SIMPLIFIED_STEP_LIMIT
+            ]
+            result["steps"] = bounded_steps[:SIMPLIFIED_STEP_COUNT]
         yield _with_simplified_notice(
             _answer_event(answer, checked.evidence, sections=checked.sections)
         )
 
     async def _fallback_reference(
         self, turn: _Turn, question: str
-    ) -> tuple[Evidence, ...]:
+    ) -> tuple[tuple[Evidence, str], ...]:
         if not _QUICK_QUESTION.fullmatch(question.strip()):
-            return await self._find(turn, question, k=3)
+            return operation_excerpts(
+                await self._find(turn, question, k=5), question=question
+            )
 
         check = turn.diagnosis or turn.context.session
         if (
@@ -1055,19 +1107,11 @@ class Agent:
         node_terms = (*terms.common, *terms.by_engine.get(engine, ()))
         query = " ".join((question, code, *dict.fromkeys(node_terms)))
         fragments = await self._find(turn, query, k=5)
-        node_keys = [
-            term_keys(term) - {"низк", "двиг", "рабо", "шум"} for term in node_terms
-        ]
-        needs_torque = "затяжки" in question.casefold()
-        relevant = []
-        for item in fragments:
-            keys = term_keys(sanitize_external_text(item.text).text)
-            if needs_torque and not {"моме", "затя"} <= keys:
-                continue
-            if any(node and node <= keys for node in node_keys):
-                relevant.append(item)
+        excerpts = operation_excerpts(fragments, question=question, nodes=node_terms)
         return (
-            tuple(relevant[:3]) if self._refusal_policy.accepts_search(relevant) else ()
+            excerpts
+            if self._refusal_policy.accepts_search([item for item, _ in excerpts])
+            else ()
         )
 
     async def _finish(
@@ -1094,6 +1138,11 @@ class Agent:
             raise _ToolRejected(
                 "Для объяснения диагноза получите результат выбранной проверки."
             )
+        if foreign := self._numeric_engine_refusal(
+            turn, answer_text(answer.sections.model_dump(exclude_none=True))
+        ):
+            yield self._refusal_answer(turn, foreign)
+            return
         verification = check_sections(answer, turn.evidence.values())
         if not verification.ok:
             correction = {
@@ -1125,6 +1174,12 @@ class Agent:
                         and amended.kind == answer.kind
                     ):
                         answer = amended
+                        if foreign := self._numeric_engine_refusal(
+                            turn,
+                            answer_text(answer.sections.model_dump(exclude_none=True)),
+                        ):
+                            yield self._refusal_answer(turn, foreign)
+                            return
                         if answer.operation_decision and not turn.diagnostic:
                             yield (
                                 self._operation_answer(turn, turn.question)
@@ -1175,7 +1230,9 @@ class Agent:
             displayed = event.data["sections"]
             assert isinstance(displayed, dict)
             key = "answer" if answer.kind == "direct" else "limitations"
-            parts = [str(displayed[key])] if key in displayed else []
+            parts = (
+                [str(displayed[key])] if key != "answer" and key in displayed else []
+            )
             parts.extend(conflict_text(entries) for entries in conflicts)
             displayed[key] = "\n\n".join(parts)
             event = _with_conflicts(event, conflicts)
@@ -1293,19 +1350,6 @@ def _evidence_for_prompt(evidence: Evidence) -> dict[str, JsonValue]:
             "\n".join(value for value in fields if value)
         ).for_prompt(),
     }
-
-
-def _quoted_fragments(evidence: Sequence[Evidence]) -> str:
-    quotes = ["Фрагменты руководства"]
-    for item in evidence:
-        text = sanitize_external_text(item.text).text.strip()
-        if text:
-            pages = ", ".join(map(str, dict.fromkeys(item.pdf_pages)))
-            quotes.append(
-                f"{item.designation}, PDF {pages}\n\n"
-                + "\n".join(f"> {line}" for line in text.splitlines())
-            )
-    return "\n\n".join(quotes)
 
 
 def _with_simplified_notice(event: AgentEvent) -> AgentEvent:

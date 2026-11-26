@@ -8,26 +8,77 @@ from typing import Literal
 from mechanic.application.knowledge import FaultTerms
 from mechanic.domain.models import Evidence, ManualPage
 from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
+from mechanic.domain.rules.numbers import extract_quantities
 
 FAULT_CODE = re.compile(r"(?<!\w)F(?:0[1-9]|1[0-4])(?!\w)", re.IGNORECASE)
 _DASH = r"[-‐‑–—]"
-_MODEL_ID = rf"(?:[a-z]{{1,6}}\s*{_DASH}?\s*)?\d+[^\W_]*(?:[.,-]\d+[^\W_]*)*"
-_ENGINE_NOUN = r"(?:двигател[ьяюеями]+|мотор[ауеом]*)"
-_ENGINE_MAKE = r"(?:ЯМЗ|YAMZ|ЗМЗ|ZMZ|КАМАЗ|ММЗ|УМЗ|ВАЗ|ТМЗ|CUMMINS|камминз|камминс)"
-_ENGINE_MODEL = re.compile(
-    rf"\b(?P<known>{_ENGINE_MAKE})(?:овск(?:ий|ого|ому|им|ом)|а|е|у|ом)?"
-    rf"\s*(?:(?:модел\w*|сери\w*)\s+)?{_DASH}?\s*(?P<model>{_MODEL_ID})"
-    rf"|\b{_ENGINE_NOUN}\s+(?:(?:модел\w*|сери\w*)\s+)?"
-    rf"(?:(?P<make>[a-zа-яё]{{2,16}})(?:\s*{_DASH}\s*|\s+)(?P<other>{_MODEL_ID})"
-    rf"|(?P<bare>[a-z]{{1,6}}{_DASH}?\d+[a-z0-9.-]*\b))",
-    re.IGNORECASE,
-)
 _ENGINE_ALIASES = {
+    "ямз": "ямз",
     "yamz": "ямз",
+    "змз": "змз",
     "zmz": "змз",
+    "камаз": "камаз",
+    "kamaz": "камаз",
+    "ммз": "ммз",
+    "mmz": "ммз",
+    "зил": "зил",
+    "zil": "зил",
+    "газ": "газ",
+    "gaz": "газ",
+    "cummins": "cummins",
     "камминз": "cummins",
     "камминс": "cummins",
+    "каминс": "cummins",
+    "mercedes": "mercedes",
+    "мерседес": "mercedes",
+    "man": "man",
+    "ман": "man",
+    "volvo": "volvo",
+    "вольво": "volvo",
+    "scania": "scania",
+    "скания": "scania",
+    "скани": "scania",
+    "deutz": "deutz",
+    "дойц": "deutz",
+    "дойтц": "deutz",
+    "weichai": "weichai",
+    "вэйчай": "weichai",
+    "вейчай": "weichai",
+    "perkins": "perkins",
+    "перкинс": "perkins",
+    "умз": "умз",
+    "umz": "умз",
+    "ваз": "ваз",
+    "vaz": "ваз",
+    "тмз": "тмз",
+    "tmz": "тмз",
 }
+_ENGINE_NOUN = r"(?:двигател[ьяюеями]+|мотор[а-я]*|дизел[ьяюеями]+)"
+_MODEL_LABEL = r"(?:(?:модел\w*|сери\w*|типа)\s+)?"
+_MODEL_ID = (
+    rf"(?:[a-zа-я]{{1,6}}\s*{_DASH}?\s*)?\d+[a-zа-я0-9]*"
+    r"(?:[.,]\d+[a-zа-я0-9]*)*"
+)
+_MAKES = "|".join(sorted(_ENGINE_ALIASES, key=len, reverse=True))
+_ENGINE_MAKE = re.compile(
+    rf"\b(?P<make>{_MAKES})(?P<suffix>овск[а-я]+|овец|а|е|у|ом|ы|и)?"
+    rf"(?:\s*{_DASH}?\s*{_MODEL_LABEL}(?P<model>{_MODEL_ID}))?(?!\w)",
+    re.IGNORECASE,
+)
+_CONTEXT_MODEL = re.compile(
+    rf"\b{_ENGINE_NOUN}\s+{_MODEL_LABEL}"
+    rf"(?:(?P<make>[a-zа-яё]{{2,16}})(?:\s*{_DASH}\s*|\s+))?"
+    rf"(?P<model>(?:[a-zа-я]{{1,6}}{_DASH}?)?\d+[a-zа-я0-9]*"
+    r"(?:[.,]\d+[a-zа-я0-9]*)*)(?!\w)",
+    re.IGNORECASE,
+)
+_ENGINE_CONTEXT = re.compile(rf"\b{_ENGINE_NOUN}\s+$", re.IGNORECASE)
+_ORDINAL_MODEL = re.compile(
+    rf"\b(?:на|для|у)\s+(\d{{3,}}){_DASH}(?:м|го|му)\b"
+    r"(?!\s+(?:километр|час|минут|секунд|метр|оборот|страниц|цикл|этап|шаг|режим)\w*)",
+    re.IGNORECASE,
+)
+_MODEL_LETTERS = str.maketrans("abcehkmoptxy", "авсенкмортху")
 _INJECTOR_CHECK = re.compile(
     r"\b(?:проверить|проверять|осмотреть|диагностировать)\s+"
     r"(?:(?:штатн\w*|топливн\w*|исправност\w*|работоспособност\w*)\s+)*форсунк\w*\b"
@@ -44,8 +95,16 @@ _COMPONENT_INSPECTION = re.compile(
 )
 
 
-def _engine_key(name: str) -> str:
-    return re.sub(rf"\s|{_DASH}", "", name.casefold()).replace(",", ".")
+def _model_key(model: str) -> str:
+    return (
+        re.sub(rf"\s|{_DASH}", "", model.casefold())
+        .replace(",", ".")
+        .translate(_MODEL_LETTERS)
+    )
+
+
+def _is_quantity(text: str, start: int) -> bool:
+    return any(match.start == 0 for match in extract_quantities(text[start:]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,21 +152,9 @@ class RefusalPolicy:
         matrix: ApplicabilityMatrix,
         fault_terms: Mapping[str, FaultTerms],
     ) -> Refusal | ComponentAnswer | None:
-        known_engines = {_engine_key(name) for name in manuals_by_engine}
-        mentioned = set()
-        for match in _ENGINE_MODEL.finditer(question):
-            make = (match["known"] or match["make"] or "").casefold()
-            model = match["model"] or match["other"] or match["bare"]
-            mentioned.add(_engine_key(_ENGINE_ALIASES.get(make, make) + model))
-        if not manuals_by_engine.get(engine) or mentioned - known_engines:
-            return Refusal(
-                "unsupported_engine", "В базе нет руководства для указанного двигателя."
-            )
-        if mentioned - {_engine_key(engine)}:
-            return Refusal(
-                "different_engine",
-                "Выберите машину с двигателем, о котором спрашиваете.",
-            )
+        refusal = self.check_engine(question, engine, manuals_by_engine)
+        if refusal is not None:
+            return refusal
         codes = {match[0].upper() for match in FAULT_CODE.finditer(question)}
         for code, applicability in matrix.get(engine, {}).items():
             if applicability.applicable:
@@ -138,6 +185,37 @@ class RefusalPolicy:
                 return self.check_applicability(engine, code, matrix)
         return None
 
+    @staticmethod
+    def check_engine(
+        text: str, engine: str, manuals_by_engine: Mapping[str, frozenset[str]]
+    ) -> Refusal | None:
+        known = {
+            name: (
+                _ENGINE_ALIASES[match["make"].casefold()],
+                _model_key(match["model"]),
+            )
+            for name in manuals_by_engine
+            if (match := _ENGINE_MAKE.fullmatch(name)) and match["model"]
+        }
+        mentions = _engine_mentions(text)
+        applicable = manuals_by_engine.get(engine)
+        if not applicable or any(
+            not any(_matches_engine(mention, candidate) for candidate in known.values())
+            for mention in mentions
+        ):
+            return Refusal(
+                "unsupported_engine", "В базе нет руководства для указанного двигателя."
+            )
+        if mentions and (
+            engine not in known
+            or any(not _matches_engine(mention, known[engine]) for mention in mentions)
+        ):
+            return Refusal(
+                "different_engine",
+                "Выберите машину с двигателем, о котором спрашиваете.",
+            )
+        return None
+
     def check_applicability(
         self, engine: str, code: str, matrix: ApplicabilityMatrix
     ) -> Refusal | None:
@@ -163,6 +241,47 @@ class RefusalPolicy:
                 for limit, scores in enabled
             )
         )
+
+
+def _engine_mentions(text: str) -> set[tuple[str, str]]:
+    mentions = set()
+    for match in _ENGINE_MAKE.finditer(text):
+        make = _ENGINE_ALIASES[match["make"].casefold()]
+        model = match["model"] or ""
+        if model and _is_quantity(text, match.start("model")):
+            model = ""
+        if (
+            match["make"].casefold() in {"газ", "man"}
+            and not model
+            and not match["make"].isupper()
+            and not (match["suffix"] or "").casefold().startswith("овск")
+            and not _ENGINE_CONTEXT.search(text[: match.start()])
+        ):
+            continue
+        mentions.add((make, _model_key(model)))
+    for match in _CONTEXT_MODEL.finditer(text):
+        raw_make = match["make"] or ""
+        make = _ENGINE_ALIASES.get(raw_make.casefold())
+        raw_model = match["model"]
+        if raw_make and make is None and raw_make.islower() and raw_model.isdecimal():
+            continue
+        if (
+            not FAULT_CODE.fullmatch(raw_model)
+            and len(raw_model) >= 3
+            and not _is_quantity(text, match.start("model"))
+        ):
+            mentions.add((make or raw_make.casefold(), _model_key(raw_model)))
+    mentions.update(("", match[1]) for match in _ORDINAL_MODEL.finditer(text))
+    return mentions
+
+
+def _matches_engine(mention: tuple[str, str], engine: tuple[str, str]) -> bool:
+    make, model = mention
+    return (not make or make == engine[0]) and (
+        not model
+        or model == engine[1]
+        or model == re.split(r"[^\d]", engine[1], maxsplit=1)[0]
+    )
 
 
 def _mentions_node(question: str, terms: FaultTerms, engine: str) -> bool:
