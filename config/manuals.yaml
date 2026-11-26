@@ -1,0 +1,54 @@
+manuals:
+  - doc_id: yamz236_re
+    filename: ЯМЗ_236_руководство по эксплуатации.pdf
+    designation: 236-3902150-Б РЭ
+    type: РЭ
+    engines: [ЯМЗ-236М2]
+    pages: 172
+    sha256: 4268a9519e02a668a826fe6d154de0360f6767015868ca2de7410ba570d73dd1
+    pagination_notes: Печатный номер совпадает с номером страницы PDF.
+
+  - doc_id: yamz236_rk
+    filename: ЯМЗ_236_руководство по РЕМОНТУ.pdf
+    designation: 236.01.01 РК
+    type: РК
+    engines: [ЯМЗ-236М2]
+    pages: 287
+    sha256: 231e067ea9d220dec0ab7629bf19fbbf59d29e01d81e9f3bf5b0b1dee76a141b
+    pagination_notes: Печатный номер совпадает с номером страницы PDF.
+
+  - doc_id: yamz536_re
+    filename: yamz-536_re_2016.pdf
+    designation: 536.3902150 РЭ
+    type: РЭ
+    engines: [ЯМЗ-536]
+    pages: 285
+    sha256: 402bc070b9f63d9aab3058e44e8418fcfaf5b9198f7a22a4cc93d9bbef94a7c3
+    pagination_notes: Печатный номер на единицу меньше номера страницы PDF.
+
+  - doc_id: yamz536_rk
+    filename: yamz-536_rk_2013.pdf
+    designation: 536.01.02 РК
+    type: РК
+    engines: [ЯМЗ-536]
+    pages: 603
+    sha256: 9b8b920c6757ee2492d97d0d29159507219997ba05678d835d778ba25e402828
+    pagination_notes: Печатная нумерация ведётся отдельно внутри каждого модуля данных.
+
+  - doc_id: zmz5234_rk
+    filename: zmz-5234_rk_2025.pdf
+    designation: Двигатели ЗМЗ-5234.10 со сцеплением. Руководство по ремонту
+    type: РК
+    engines: [ЗМЗ-5234.10]
+    pages: 158
+    sha256: 1abd24d9c7f81167a895bec4372bc439e85995aa6207349d8b6e8edb4eac9c09
+    pagination_notes: Печатный номер совпадает с номером страницы PDF.
+
+  - doc_id: zmz409_rk
+    filename: zmz-40904-40905_rk_2025.pdf
+    designation: Руководство по эксплуатации, техническому обслуживанию и ремонту двигателей ЗМЗ-40904.10 и ЗМЗ-40905.10
+    type: РК
+    engines: [ЗМЗ-40904.10, ЗМЗ-40905.10]
+    pages: 238
+    sha256: 99cf64334c578d668ce67bc4c9a1d7b0bb1e9c59ddac982b6061ea18533a7147
+    pagination_notes: Печатный номер совпадает с номером страницы PDF.

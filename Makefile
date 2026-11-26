@@ -1,0 +1,93 @@
+.DEFAULT_GOAL := dev
+.PHONY: mocks mocks-stop mocks-test backend frontend dev lint test check-llm manuals index-pages
+
+UV_RUN = uv run --no-env-file
+BACKEND_RUN = $(UV_RUN) --locked
+MOCK_RUN = $(UV_RUN) --no-project --python 3.14 --with-requirements requirements.txt
+
+# Проверяем, что процесс из PID-файла держит открытым лог этой заглушки.
+define mock_services
+command -v lsof >/dev/null || { echo 'Для управления заглушками нужен lsof' >&2; exit 1; }; \
+mock_is_running() { \
+	[ -n "$$pid" ] && lsof -a -p "$$pid" -d 1 -t "$$log_file" 2>/dev/null | grep -Fxq "$$pid"; \
+}; \
+for service in ml:8001 toir:8002; do \
+	name=$${service%:*}; port=$${service#*:}; \
+	pid_file=var/mock-$$name.pid; log_file=var/mock-$$name.log; pid=; \
+	if [ -f "$$pid_file" ]; then read -r pid < "$$pid_file" || :; fi; \
+	case "$$pid" in ''|*[!0-9]*) pid=;; esac; \
+	if ! mock_is_running; then pid=; fi;
+endef
+
+mocks:
+	@mkdir -p var
+	@set -e; started=; \
+	trap 'for started_pid in $$started; do kill "$$started_pid" 2>/dev/null || :; done' EXIT; \
+	$(mock_services) \
+		url="http://127.0.0.1:$$port/health"; \
+		if [ -z "$$pid" ]; then \
+			if curl -s --max-time 1 -o /dev/null "$$url"; then \
+				echo "mock-$$name: порт $$port уже занят" >&2; exit 1; \
+			fi; \
+			(cd mocks && exec env PYTHONDONTWRITEBYTECODE=1 nohup $(MOCK_RUN) uvicorn mock_$$name.app:app --port "$$port") \
+				</dev/null >"$$log_file" 2>&1 & \
+			pid=$$!; started="$$started $$pid"; \
+			echo "$$pid" > "$$pid_file"; \
+		fi; \
+		attempt=0; \
+		until curl -fsS --max-time 1 -o /dev/null "$$url" 2>/dev/null; do \
+			attempt=$$((attempt + 1)); \
+			if ! kill -0 "$$pid" 2>/dev/null || [ "$$attempt" -ge 60 ]; then \
+				echo "mock-$$name: ошибка запуска, см. $$log_file" >&2; exit 1; \
+			fi; \
+			sleep 1; \
+		done; \
+		echo "mock-$$name: доступен на порту $$port"; \
+	done; \
+	trap - EXIT
+
+mocks-stop:
+	@result=0; $(mock_services) \
+		if [ -n "$$pid" ]; then \
+			kill "$$pid" 2>/dev/null || :; \
+			attempt=0; \
+			while mock_is_running; do \
+				attempt=$$((attempt + 1)); \
+				if [ "$$attempt" -ge 10 ]; then \
+					echo "mock-$$name: не удалось остановить процесс $$pid" >&2; result=1; continue 2; \
+				fi; \
+				sleep 1; \
+			done; \
+			echo "mock-$$name: остановлен"; \
+		fi; \
+		rm -f "$$pid_file" || result=1; \
+	done; exit "$$result"
+
+mocks-test:
+	cd mocks && PYTHONDONTWRITEBYTECODE=1 $(MOCK_RUN) python -m pytest -q -p no:cacheprovider
+
+backend:
+	cd backend && $(BACKEND_RUN) uvicorn mechanic.bootstrap:app --port 8000 --reload
+
+frontend:
+	cd frontend && pnpm dev
+
+dev: mocks
+	$(MAKE) -j2 backend frontend
+
+lint:
+	cd backend && $(BACKEND_RUN) ruff check . && $(BACKEND_RUN) pyright && $(BACKEND_RUN) lint-imports
+	cd frontend && pnpm run lint && pnpm run typecheck
+
+test:
+	cd backend && $(BACKEND_RUN) pytest
+	cd frontend && pnpm run test
+
+check-llm:
+	cd backend && $(BACKEND_RUN) python ../scripts/check_llm.py
+
+manuals:
+	cd backend && $(BACKEND_RUN) python ../scripts/fetch_manuals.py
+
+index-pages: manuals
+	cd backend && $(BACKEND_RUN) python ../scripts/build_index.py pages

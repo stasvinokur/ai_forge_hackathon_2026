@@ -1,0 +1,37 @@
+.DS_Store
+*~
+
+# Секреты
+.env
+.env.*
+.env~
+!.env.example
+
+# Исходные материалы вне git (лимит GitHub 100 МБ; PDF подтягивает make manuals)
+docs/007_хакатон_ИИ.zip
+*.pdf
+data/manuals/
+docs/audio/
+
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.import_linter_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Локальные данные приложения
+*.sqlite
+*.sqlite3
+*.db
+var/
