@@ -15,6 +15,8 @@ from io import TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from mechanic.infrastructure.settings import EnvironmentSettings
+
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE_GLOB = "Контракты_*.zip"
 INDEX_NAME = "eis_auto_parts.jsonl.gz"
@@ -435,8 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--chunks",
         type=Path,
-        default=ROOT / "data/index/chunks.jsonl",
-        help="Индекс фрагментов руководств",
+        help="Индекс фрагментов руководств (по умолчанию INDEX_DIR/chunks.jsonl)",
     )
     parser.add_argument(
         "--manuals",
@@ -464,7 +465,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         archive = archives[0]
     try:
-        manifest = build_price_index(archive, args.chunks, args.manuals, args.out)
+        chunks = args.chunks or EnvironmentSettings().index_dir / "chunks.jsonl"
+        manifest = build_price_index(archive, chunks, args.manuals, args.out)
     except (csv.Error, zipfile.BadZipFile):
         parser.exit(1, "Ошибка: повреждён ZIP-архив или CSV внутри архива.\n")
     except UnicodeError:

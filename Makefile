@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := dev
-.PHONY: mocks mocks-stop mocks-test backend frontend dev up down logs lint test check-llm manuals index-pages index-chunks index-embeddings index prices search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
+.PHONY: mocks mocks-stop mocks-test backend frontend dev up down logs searxng lint test check-llm manuals index-pages index-chunks index-embeddings index prices search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
 
 UV_RUN = uv run --no-env-file
 BACKEND_RUN = $(UV_RUN) --locked
@@ -75,14 +75,19 @@ frontend:
 dev: mocks
 	$(MAKE) -j2 backend frontend
 
+# Проверяем готовность фронтенда отдельно от необязательного поиска.
 up:
-	docker compose up -d --build --wait frontend
+	docker compose up -d --build frontend
+	docker compose up -d --no-deps --wait frontend
 
 down:
 	docker compose --profile '*' down
 
 logs:
 	docker compose --profile '*' logs -f
+
+searxng:
+	docker compose up -d searxng
 
 lint:
 	cd backend && $(BACKEND_RUN) ruff check . && $(BACKEND_RUN) pyright && $(BACKEND_RUN) lint-imports
@@ -105,7 +110,7 @@ index-chunks:
 	cd backend && $(BACKEND_RUN) python ../scripts/build_index.py chunks
 
 index-embeddings:
-	cd backend && uv run --locked python ../scripts/build_index.py embeddings
+	cd backend && $(BACKEND_RUN) python ../scripts/build_index.py embeddings
 
 index:
 	$(MAKE) index-pages
@@ -113,13 +118,13 @@ index:
 	$(MAKE) index-embeddings
 
 prices:
-	python3 scripts/build_price_index.py
+	cd backend && $(BACKEND_RUN) python ../scripts/build_price_index.py
 
 search:
-	cd backend && uv run --locked mechanic-search --engine "$(ENGINE)" "$(Q)"
+	cd backend && $(BACKEND_RUN) mechanic-search --engine "$(ENGINE)" "$(Q)"
 
 eval-retrieval:
-	cd backend && uv run --locked python ../eval/run_eval.py --mode retrieval
+	cd backend && $(BACKEND_RUN) python ../eval/run_eval.py --mode retrieval
 
 eval-agent:
 	cd backend && $(if $(MODEL),LLM_MODEL="$(MODEL)") $(BACKEND_RUN) python -u ../eval/run_eval.py --mode agent $(if $(PHASE),--phase "$(PHASE)")

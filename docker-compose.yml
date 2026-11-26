@@ -42,8 +42,11 @@ services:
       FORWARDED_ALLOW_IPS: "172.30.29.2"
       LLM_PRICING_PATH: /etc/mechanic/pricing.yaml
       DATABASE_PATH: /app/var/mechanic.sqlite
+      INDEX_DIR: /app/index
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       EMBED_BASE_URL: ${EMBED_BASE_URL:-http://host.docker.internal:11434}
+      PARTS_SEARCH_ENABLED: "${PARTS_SEARCH_ENABLED:-true}"
+      SEARXNG_URL: http://searxng:8080
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -70,6 +73,8 @@ services:
         condition: service_healthy
       mock-toir:
         condition: service_healthy
+      searxng:
+        condition: service_started
     healthcheck:
       <<: *healthcheck
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/ready', timeout=2).close()"]
@@ -129,7 +134,8 @@ services:
 
   searxng:
     image: searxng/searxng@sha256:a7fc607aa6723f5a8982105bcc5ffba4d1b9fc7c6922a31a88d6e4cba49ef12a
-    profiles: [searxng]
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080"
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:-}
     volumes:
