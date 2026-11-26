@@ -1,0 +1,23 @@
+import { useQuery } from '@tanstack/react-query'
+import { useAuth } from './auth'
+import type { MechanicApi } from './ports'
+
+export function useVehicles(api: MechanicApi) {
+  const { user } = useAuth()
+  return useQuery({
+    queryKey: ['vehicles', user?.login],
+    queryFn: ({ signal }) => api.listVehicles(signal),
+    retry: false,
+    networkMode: 'always',
+  })
+}
+
+export function useVehicle(api: MechanicApi, vehicleId: string) {
+  const { user } = useAuth()
+  return useQuery({
+    queryKey: ['vehicles', user?.login, vehicleId],
+    queryFn: ({ signal }) => api.getVehicle(vehicleId, signal),
+    retry: false,
+    networkMode: 'always',
+  })
+}

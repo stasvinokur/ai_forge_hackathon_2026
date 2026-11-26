@@ -1,0 +1,131 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { canSendTicket } from '../domain/ticket'
+import type { TicketDraft, TicketReceipt, Urgency } from '../domain/ticket'
+import { useAuth } from './auth'
+import { ApiError } from './ports'
+import type { MechanicApi } from './ports'
+
+export interface TicketReview {
+  draft: TicketDraft
+  pending?: 'urgency' | 'confirm'
+  message?: string
+  urgencySaved?: boolean
+}
+
+export type SessionTicket = ReturnType<typeof useVehicleTickets>['session']
+
+export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId?: string) {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const queryKey = ['tickets', user?.login, vehicleId]
+  const history = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api.listTickets(vehicleId, signal),
+    retry: false,
+    networkMode: 'always',
+  })
+  const [reviews, setReviews] = useState(new Map<string, TicketReview>())
+  const [confirmed, setConfirmed] = useState<TicketReceipt[]>([])
+  const pending = useRef(new Set<string>())
+  const tickets = [...(history.data ?? []), ...confirmed.filter((receipt) =>
+    !history.data?.some(({ ticket_id }) => ticket_id === receipt.ticket_id),
+  )]
+  const review = sessionId ? reviews.get(sessionId) : undefined
+  const receipt = tickets.find((ticket) => ticket.session_id === sessionId)
+
+  function save(next: TicketReview) {
+    setReviews((current) => new Map(current).set(next.draft.payload.session_id, next))
+  }
+
+  async function run(review: TicketReview, action: NonNullable<TicketReview['pending']>, operation: () => Promise<void>) {
+    const { session_id } = review.draft.payload
+    if (pending.current.has(session_id)) return
+    pending.current.add(session_id)
+    save({ ...review, pending: action, message: undefined })
+    try {
+      await operation()
+    } finally {
+      pending.current.delete(session_id)
+    }
+  }
+
+  function changeUrgency(urgency: Urgency) {
+    if (!review || receipt) return
+    const { draft } = review
+    const failed = draft.state === 'failed'
+    if (!failed && (!canSendTicket(draft.state) || draft.urgency === urgency)) return
+
+    return run(review, 'urgency', async () => {
+      try {
+        const updated = await api.updateTicketDraft(draft.draft_id, {
+          revision: draft.revision,
+          urgency_override: urgency === draft.recommended_urgency ? null : urgency,
+        })
+        if (updated.draft_id !== draft.draft_id || updated.revision <= draft.revision ||
+          updated.payload.vehicle_id !== vehicleId || updated.payload.session_id !== draft.payload.session_id) {
+          throw new Error('Сервер не вернул обновлённую карточку заявки.')
+        }
+        save({ draft: updated, urgencySaved: urgency !== draft.urgency })
+      } catch (error) {
+        const message = error instanceof ApiError && error.status === 409
+          ? 'Карточка заявки изменилась. Проверьте историю машины.'
+          : 'Не удалось сохранить срочность. Попробуйте ещё раз.'
+        save({ ...review, message, pending: undefined })
+      }
+    })
+  }
+
+  function confirm() {
+    if (!review || receipt || !canSendTicket(review.draft.state)) return
+    const { draft } = review
+
+    return run(review, 'confirm', async () => {
+      try {
+        const result = await api.confirmTicketDraft(draft.draft_id, { revision: draft.revision })
+        if (result.draft_id !== draft.draft_id || result.revision !== draft.revision ||
+          (result.state === 'created' && !result.ticket_id)) {
+          throw new Error('Сервер не подтвердил результат отправки.')
+        }
+        save({ draft: { ...draft, state: result.state }, message: result.message ?? undefined })
+        if (result.state === 'created' && result.ticket_id) {
+          const { session_id, anomaly_type } = draft.payload
+          const { urgency } = draft
+          const ticket_id = result.ticket_id
+          setConfirmed((current) => [...current.filter((ticket) => ticket.ticket_id !== ticket_id), {
+            ticket_id, session_id, anomaly_type, urgency,
+          }])
+        }
+      } catch (error) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+          const message = error.status === 409
+            ? 'Карточка заявки изменилась. Проверьте историю машины.'
+            : 'Не удалось подтвердить заявку. Проверьте карточку и попробуйте ещё раз.'
+          save({ ...review, pending: undefined, message })
+        } else {
+          save({ draft: { ...draft, state: 'unknown' } })
+        }
+      } finally {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    })
+  }
+
+  return {
+    tickets,
+    historyPending: history.isPending,
+    historyError: history.isError,
+    refreshHistory: () => void history.refetch(),
+    session: {
+      review,
+      receipt,
+      changeUrgency,
+      confirm,
+      receiveDraft(draft: TicketDraft) {
+        setReviews((current) => current.has(draft.payload.session_id)
+          ? current
+          : new Map(current).set(draft.payload.session_id, { draft }))
+      },
+    },
+  }
+}

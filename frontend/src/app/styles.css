@@ -3,3 +3,64 @@
 @theme {
   --color-workspace: #101820;
 }
+
+@layer base {
+  body {
+    @apply min-h-dvh bg-workspace text-slate-50;
+    color-scheme: dark;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-amber-300;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply min-w-0 rounded-2xl border border-slate-700 bg-slate-800/50 p-5 sm:p-7;
+  }
+
+  .page-title {
+    @apply text-2xl leading-tight font-semibold;
+  }
+
+  .field {
+    @apply min-h-11 w-full rounded-lg border border-slate-500 bg-workspace px-3 py-2 text-base;
+  }
+
+  .primary-button, .secondary-button {
+    @apply min-h-11 min-w-11 cursor-pointer rounded-lg px-4 py-2 font-semibold disabled:cursor-default disabled:opacity-60;
+  }
+
+  .primary-button {
+    @apply bg-amber-400 text-slate-950 enabled:hover:bg-amber-300;
+  }
+
+  .secondary-button {
+    @apply border border-slate-500 enabled:hover:bg-slate-700;
+  }
+
+  .verdict-card {
+    @apply rounded-2xl border px-4 py-4;
+  }
+
+  .verdict-green {
+    @apply border-emerald-700 bg-emerald-950/55 text-emerald-200;
+  }
+
+  .verdict-yellow {
+    @apply border-amber-700 bg-amber-950/55 text-amber-200;
+  }
+
+  .verdict-red {
+    @apply border-red-700 bg-red-950/55 text-red-200;
+  }
+
+  .verdict-grey {
+    @apply border-slate-500 bg-slate-800 text-slate-100;
+  }
+
+  .verdict-badge {
+    @apply rounded-md border border-current/25 bg-black/20 px-2 py-1;
+  }
+}
