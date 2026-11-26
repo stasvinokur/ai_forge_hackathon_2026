@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := dev
-.PHONY: mocks mocks-stop mocks-test backend frontend dev lint test check-llm manuals index-pages index-chunks index-embeddings index search eval-retrieval
+.PHONY: mocks mocks-stop mocks-test backend frontend dev lint test check-llm manuals index-pages index-chunks index-embeddings index search eval-retrieval eval-agent
 
 UV_RUN = uv run --no-env-file
 BACKEND_RUN = $(UV_RUN) --locked
@@ -108,3 +108,6 @@ search:
 
 eval-retrieval:
 	cd backend && uv run --locked python ../eval/run_eval.py --mode retrieval
+
+eval-agent:
+	cd backend && $(if $(MODEL),LLM_MODEL="$(MODEL)") $(BACKEND_RUN) python -u ../eval/run_eval.py --mode agent $(if $(PHASE),--phase "$(PHASE)")
