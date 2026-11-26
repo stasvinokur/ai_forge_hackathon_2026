@@ -12,7 +12,8 @@ from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_appli
 FAULT_CODE = re.compile(r"(?<!\w)F(?:0[1-9]|1[0-4])(?!\w)", re.IGNORECASE)
 _MODEL_ID = r"\d+[\w]*(?:[.-]\d+[\w]*)*"
 _ENGINE_MODEL = re.compile(
-    rf"\b(?P<known>ЯМЗ|ЗМЗ|КАМАЗ|ММЗ|УМЗ|ВАЗ|ТМЗ|CUMMINS)\s*[-‐‑–—]?\s*(?P<model>{_MODEL_ID})"
+    rf"\b(?P<known>ЯМЗ|ЗМЗ|КАМАЗ|ММЗ|УМЗ|ВАЗ|ТМЗ|CUMMINS)"
+    rf"(?:овск(?:ий|ого|ому|им|ом))?\s*[-‐‑–—]?\s*(?P<model>{_MODEL_ID})"
     rf"|\b(?:двигател[ьяюеями]+|мотор[ауеом]*)\s+"
     rf"(?P<make>[a-zа-яё]{{1,16}})\s*[-‐‑–—]\s*(?P<other>{_MODEL_ID})",
     re.IGNORECASE,
@@ -66,7 +67,11 @@ class RefusalPolicy:
     ) -> Refusal | ComponentAnswer | None:
         known_engines = {name.casefold() for name in manuals_by_engine}
         mentioned = {
-            f"{match['known'] or match['make']}-{match['model'] or match['other']}".casefold()
+            re.sub(
+                r"(?<=\d)-(?:м|го|й)$",
+                "",
+                f"{match['known'] or match['make']}-{match['model'] or match['other']}".casefold(),
+            )
             for match in _ENGINE_MODEL.finditer(question)
         }
         if not manuals_by_engine.get(engine) or mentioned - known_engines:

@@ -67,6 +67,10 @@ class FinalAnswerArgs(ToolArgs):
         default=None,
         description="Заполняй только при отказе. Для обычного ответа пропусти.",
     )
+    operation_decision: bool = Field(
+        default=False,
+        description="Передай true для любого решения о движении, выпуске на маршрут или способе перемещения, даже при отказе.",
+    )
 
     @field_validator("sections", mode="before")
     @classmethod
@@ -104,6 +108,10 @@ class DirectFinalAnswerArgs(ToolArgs):
     refusal_reason: NonEmptyText | None = Field(
         default=None, description="Только при отказе. Для обычного ответа пропусти."
     )
+    operation_decision: bool = Field(
+        default=False,
+        description=FinalAnswerArgs.model_fields["operation_decision"].description,
+    )
 
     @model_validator(mode="after")
     def validate_sections(self) -> Self:
@@ -135,7 +143,12 @@ TOOLS = (
     LLMTool(
         "read_page", "Читает конкретную страницу руководства двигателя.", ReadPageArgs
     ),
-    LLMTool("get_vehicle_history", "Читает историю проверок машины.", ToolArgs),
+    LLMTool(
+        "get_vehicle_history",
+        "Читает предыдущие и текущую проверки этой машины, их даты, коды и наблюдения. "
+        "Используй, чтобы объяснить, что было раньше и как это связано с текущей проверкой.",
+        ToolArgs,
+    ),
     LLMTool(
         "draft_ticket",
         "Готовит черновик заявки по явной просьбе механика.",

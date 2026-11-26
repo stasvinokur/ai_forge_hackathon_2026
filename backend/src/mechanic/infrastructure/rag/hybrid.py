@@ -126,7 +126,7 @@ class HybridSearch:
 
     async def _vector_rank(
         self, query: str, chunks: Sequence[ChunkRecord]
-    ) -> list[int]:
+    ) -> list[tuple[int, float]]:
         if self._vectors is None:
             return []
         try:
@@ -145,7 +145,10 @@ class HybridSearch:
         similarities = (vectors @ query_vector) / (
             np.linalg.norm(vectors, axis=1) * np.linalg.norm(query_vector)
         )
-        return np.argsort(-similarities, kind="stable").tolist()
+        return [
+            (index, float(similarities[index]))
+            for index in np.argsort(-similarities, kind="stable").tolist()
+        ]
 
     async def search(self, query: str, engine: str, k: int = 5) -> list[Evidence]:
         chunks = self._by_engine.get(engine)
@@ -158,13 +161,30 @@ class HybridSearch:
         expanded = self._synonyms.expand(query)
         lexical = self._lexical[engine].rank(expanded)
         vector = await self._vector_rank(expanded, chunks)
-        ranked = _fuse([index for index, _ in lexical], vector) if vector else lexical
+        bm25_scores = dict(lexical)
+        cosine_scores = dict(vector)
+        ranked = _fuse(list(bm25_scores), list(cosine_scores)) if vector else lexical
 
         return [
-            self._evidence(chunks[index], engine, score) for index, score in ranked[:k]
+            self._evidence(
+                chunks[index],
+                engine,
+                score,
+                bm25_score=bm25_scores.get(index, 0.0),
+                cosine_similarity=cosine_scores.get(index),
+            )
+            for index, score in ranked[:k]
         ]
 
-    def _evidence(self, chunk: ChunkRecord, engine: str, score: float) -> Evidence:
+    def _evidence(
+        self,
+        chunk: ChunkRecord,
+        engine: str,
+        score: float,
+        *,
+        bm25_score: float,
+        cosine_similarity: float | None,
+    ) -> Evidence:
         return Evidence(
             chunk_id=chunk["chunk_id"],
             doc_id=chunk["doc_id"],
@@ -176,4 +196,6 @@ class HybridSearch:
             context=chunk["context"],
             text=chunk["text"],
             score=score,
+            bm25_score=bm25_score,
+            cosine_similarity=cosine_similarity,
         )

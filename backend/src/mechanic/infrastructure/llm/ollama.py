@@ -32,6 +32,7 @@ from mechanic.application.ports import (
     LLMResult,
     LLMTool,
     LLMToolCall,
+    LLMUnavailableError,
     LLMUsage,
 )
 from mechanic.infrastructure.llm.pricing import load_pricing
@@ -56,6 +57,10 @@ class OllamaRequestError(LLMRequestError):
 
 class OllamaContractError(OllamaRequestError, ContractError):
     """Ошибка контракта Ollama с данными о расходе."""
+
+
+class OllamaUnavailableError(OllamaRequestError, LLMUnavailableError):
+    """Ollama не смогла предоставить доступ к модели."""
 
 
 async def _log_request(request: httpx.Request) -> None:
@@ -273,13 +278,13 @@ class OllamaOpenAICompatLLM:
                 extra_body={"reasoning_effort": "none"},
             )
         except APITimeoutError:
-            failure = OllamaRequestError("Истекло время ожидания ответа Ollama.")
+            failure = OllamaUnavailableError("Истекло время ожидания ответа Ollama.")
         except APIStatusError as error:
-            failure = OllamaRequestError(f"Ollama вернул HTTP {error.status_code}.")
+            failure = OllamaUnavailableError(f"Ollama вернул HTTP {error.status_code}.")
         except APIResponseValidationError, ValueError:
             failure = OllamaContractError("Ollama вернул ответ в неверном формате.")
         except APIError:
-            failure = OllamaRequestError("Не удалось получить ответ Ollama.")
+            failure = OllamaUnavailableError("Не удалось получить ответ Ollama.")
         raise failure
 
     def _usage(self, response: ChatCompletion) -> LLMUsage | None:

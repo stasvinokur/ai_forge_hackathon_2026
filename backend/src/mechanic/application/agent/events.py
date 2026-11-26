@@ -6,14 +6,45 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from mechanic.domain.models import Diagnosis, Evidence, Verdict
+from mechanic.application.records import CheckContext
+from mechanic.domain.models import (
+    AnomalyCode,
+    DiagnosisStatus,
+    Evidence,
+    Probability,
+    SignalQuality,
+    Verdict,
+)
 
 
-@dataclass(frozen=True, slots=True)
-class CheckContext:
-    diagnosis: Diagnosis
-    verdict: Verdict
-    injection_detected: bool
+class VerdictSnapshot(Verdict, frozen=True):
+    vehicle_id: str
+    session_id: str
+    status: DiagnosisStatus
+    anomaly_type: AnomalyCode | None
+    anomaly_title: str | None
+    anomaly_score: Probability | None
+    confidence: Probability | None
+    signal_quality: SignalQuality
+    inspection_confirmed: bool
+
+    @classmethod
+    def from_check(
+        cls, check: CheckContext, inspection_confirmed: bool
+    ) -> VerdictSnapshot:
+        diagnosis = check.diagnosis
+        return cls(
+            **check.verdict.model_dump(),
+            vehicle_id=diagnosis.vehicle_id,
+            session_id=diagnosis.session_id,
+            status=diagnosis.status,
+            anomaly_type=diagnosis.anomaly_type,
+            anomaly_title=diagnosis.anomaly_title or None,
+            anomaly_score=diagnosis.anomaly_score,
+            confidence=diagnosis.confidence,
+            signal_quality=diagnosis.signal_quality,
+            inspection_confirmed=inspection_confirmed,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +62,8 @@ class AgentEvent:
         для direct либо observations, hypotheses, checks, repair, limitations для
         diagnostic. Источники показываются перед limitations. Каждый элемент
         citations содержит {designation, pdf_page, doc_id, chunk_id}; refusal_reason
-        равен null либо коду причины отказа.
+        равен null либо коду причины отказа. При разночтении нормативов
+        norms_conflict содержит строки {value, unit, designation, pdf_page, condition}.
     ticket_draft: {draft_id, payload, state}. payload соответствует TicketRequest.
         cited_evidence хранит фрагменты для проверки заявки перед отправкой и
         остаётся внутри приложения. Сценарий чата добавляет в data ревизию и срочность.
