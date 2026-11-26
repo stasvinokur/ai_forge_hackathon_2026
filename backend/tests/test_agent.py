@@ -1012,7 +1012,7 @@ async def test_search_and_page_are_locked_to_vehicle_engine(
     )
     events = await _run(
         _make_agent(repo, pages, llm, search=search),
-        "Найди руководство по запросу ЯМЗ.",
+        "Найди таблицу моментов затяжки в руководстве для этой машины.",
         vehicle_id="H142OX78",
         session_id="S-0113",
     )
@@ -1042,6 +1042,38 @@ async def test_search_and_page_are_locked_to_vehicle_engine(
         ("Нужно давление масла для Cummins QSB 6.7.", "T792HO98", "unsupported_engine"),
         ("Какие допуски у мотора Perkins 1104D?", "T792HO98", "unsupported_engine"),
         ("Как выставить зазор на двигателе D4CB?", "T792HO98", "unsupported_engine"),
+        (
+            "Чем проверить давление на 740-м дизеле КамАЗа?",
+            "T792HO98",
+            "unsupported_engine",
+        ),
+        (
+            "Подскажи допуск после прогрева двигателя Камминс ISF.",
+            "T792HO98",
+            "unsupported_engine",
+        ),
+        (
+            "Для ремонта мотора ZIL‑645 какой нужен момент?",
+            "T792HO98",
+            "unsupported_engine",
+        ),
+        (
+            "Как проверить смазку на камазовском дизеле?",
+            "T792HO98",
+            "unsupported_engine",
+        ),
+        ("Какое давление выдерживает дизель 740?", "T792HO98", "unsupported_engine"),
+        (
+            "Как проверять давление масла на 740-м после прогрева?",
+            "T792HO98",
+            "unsupported_engine",
+        ),
+        (
+            "В каком положении мерить зазор у двигателя ЯМЗ-238?",
+            "T792HO98",
+            "unsupported_engine",
+        ),
+        ("Нужен допуск для дизеля YAMZ-536.", "T792HO98", "different_engine"),
         ("Как проверить турбокомпрессор по коду F09?", "H142OX78", "inapplicable"),
         ("Какой зазор свечей зажигания?", "K354KC98", "inapplicable"),
     ],
@@ -1063,9 +1095,75 @@ async def test_code_refuses_before_llm_or_search(
     answer = _data(events, "answer")
     assert answer["refusal_reason"] == reason
     assert not llm.messages and not search.calls
-    if reason == "unsupported_engine":
+    if reason in {"unsupported_engine", "different_engine"}:
         assert not answer["citations"]
         assert not any(char.isdigit() for char in str(answer["sections"]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("question", "generated", "refusal"),
+    [
+        (
+            "Какое давление масла у YAMZ‑236M2?",
+            "Для указанного двигателя: 400–700 кПа.",
+            None,
+        ),
+        (
+            "Какое давление масла у прогретого двигателя при 2100 об/мин?",
+            "400–700 кПа.",
+            None,
+        ),
+        (
+            "Какие нормы для прогретого двигателя при 2100 и на холостом ходу?",
+            "Норма при 2100 об/мин: 400–700 кПа. Сверьте давление без нажатия педали газа.",
+            None,
+        ),
+        ("Какое давление масла?", "Для КамАЗа: 400–700 кПа.", "unsupported_engine"),
+        ("Какое давление масла?", "Для ЯМЗ‑536 нужно 400–700 кПа.", "different_engine"),
+    ],
+)
+async def test_engine_guard_checks_published_norms(
+    repo: JsonVehicleRepo,
+    pages: IndexedManualPages,
+    question: str,
+    generated: str,
+    refusal: str | None,
+) -> None:
+    llm = ScriptedLLM(
+        _call("read_page", doc_id="yamz236_re", pdf_page=19),
+        _direct_final(generated, PRESSURE),
+    )
+    answer = _data(await _run(_make_agent(repo, pages, llm), question), "answer")
+    assert answer["refusal_reason"] == refusal
+    if refusal is not None:
+        assert answer["citations"] == []
+        assert not any(char.isdigit() for char in str(answer["sections"]))
+    else:
+        assert generated in str(answer["sections"])
+
+
+@pytest.mark.asyncio
+async def test_bearing_assembly_conditions_do_not_go_through_llm(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    llm = ScriptedLLM()
+    events = await _run(
+        _make_agent(repo, pages, llm),
+        "При сборке сколько проходов нужно и какой брать момент для крышек коренных опор?",
+    )
+    assert not llm.messages
+    answer = _data(events, "answer")
+    rows = answer["norms_conflict"]
+    assert isinstance(rows, list)
+    assert [
+        row["condition"]
+        for row in rows
+        if isinstance(row, dict) and row["pdf_page"] == 248
+    ] == [
+        "затянуть болты крепления крышек коренных подшипников не менее чем в три приёма"
+    ]
+    assert "не менее чем в три приёма" in str(answer["sections"])
 
 
 @pytest.mark.asyncio

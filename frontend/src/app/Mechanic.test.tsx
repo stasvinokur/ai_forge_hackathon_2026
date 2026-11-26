@@ -791,8 +791,33 @@ test('404 страницы PDF оставляет диалог открытым 
   expect((await within(dialog).findByRole('alert')).textContent).toBe('Руководство не загружено.')
 })
 
-test('показывает отказ по руководству с моделью двигателя', async () => {
-  openPage({ chat: chatEvents({ event: 'answer', data: { ...directAnswer, citations: [], sections: {}, refusal_reason: 'low_relevance' } }) })
+test('C2 показывает в чате текст отказа сервера на вопрос о перегоне', async () => {
+  const message = 'Данных недостаточно, чтобы разрешить перегон. Решение принимает главный механик.'
+  const answer: AgentAnswer = {
+    kind: 'direct',
+    sections: { answer: message },
+    citations: [],
+    refusal_reason: 'insufficient_data',
+  }
+  const fetcher = vi.fn().mockResolvedValue(new Response(
+    `event: answer\ndata: ${JSON.stringify(answer)}\n\nevent: done\ndata: ${JSON.stringify(done.data)}\n\n`,
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  ))
+  openPage({ chat: createMechanicApi(fetcher).chat })
+
+  const question = 'Можно ли своим ходом?'
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: question })
+  await waitFor(() => expect(button.disabled).toBe(false))
+  fireEvent.click(button)
+
+  expect((await within(await screen.findByRole('article', { name: 'Агент' })).findByRole('status')).textContent).toBe(message)
+  expect(fetcher).toHaveBeenCalledWith('/api/chat', expect.objectContaining({
+    body: JSON.stringify({ vehicle_id: vehicle.vehicle_id, session_id: latest.session_id, message: question, draft_requested: false }),
+  }))
+})
+
+test.each([{}, { answer: ' \n ' }])('показывает запасной отказ по руководству с моделью двигателя (%j)', async (sections) => {
+  openPage({ chat: chatEvents({ event: 'answer', data: { ...directAnswer, citations: [], sections, refusal_reason: 'low_relevance' } }) })
   await ask('Есть ли такая операция в руководстве?')
   const banner = await within(screen.getByRole('article', { name: 'Агент' })).findByText(
     'В руководстве на ЯМЗ-236М2 не нашлось ответа. Рекомендую осмотр и дефектовку узла.',

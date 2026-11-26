@@ -25,7 +25,7 @@ from mechanic.application.ports import (
     LLMToolCall,
     LLMUsage,
 )
-from mechanic.application.records import PartsOffer
+from mechanic.application.records import PartsOffer, answer_text
 from mechanic.bootstrap import build_app
 from mechanic.domain.models import TicketDraft, TicketRequest
 from mechanic.infrastructure.http.searxng import SearxngPartsSearch
@@ -562,7 +562,11 @@ def test_c1_c2_c3_with_connection_failure(
     )
     checks = c1["answer"]["sections"]["checks"]["steps"]
     assert any("400–700 кПа" in step["text"] for step in checks)
-    assert sum(step["text"].startswith("> ") for step in checks) == 3
+    assert any("не менее 100 кПа" in step["text"] for step in checks)
+    assert all(len(step["text"]) <= 300 and step["citations"] for step in checks)
+    text = answer_text(c1["answer"]["sections"])
+    assert len(text) <= 1500
+    assert "топлив" not in text.casefold()
     assert "ticket_draft" not in c1
 
     draft = dict(
@@ -707,7 +711,7 @@ def test_chat_audits_final_validation_without_echoing_model_input(
     assert marker not in str(audit.details)
 
 
-def test_chat_masks_question_in_audit_and_history_only(
+def test_chat_masks_question_before_llm_and_answer_before_storage(
     client: TestClient, workshop: Workshop
 ) -> None:
     address = "demo@example.test"
@@ -734,22 +738,26 @@ def test_chat_masks_question_in_audit_and_history_only(
         ]
     )
     events = dict(_chat(client, message=question))
-    assert workshop.llm.questions == [question, question]
-    assert events["answer"]["sections"]["answer"] == answer
+    assert workshop.llm.questions == [expected, expected]
 
     # Пользователь с другой ролью видит ту же историю машины.
     workshop.login(client, chief=True)
     history = client.get(
         f"/api/chat/{VEHICLE}/messages", params={"session_id": SESSION}
     ).json()
-    assert [row["text"] for row in history] == [expected, answer]
+    masked_answer = answer.replace(address, "[скрыто]")
+    assert [row["text"] for row in history] == [expected, masked_answer]
+    assert history[-1]["answer"]["sections"]["answer"] == masked_answer
+    assert history[-1]["answer"]["citations"] == events["answer"]["citations"]
     (entry,) = client.get(
         "/api/audit", params={"vehicle_id": VEHICLE, "event": "agent_turn"}
     ).json()
     assert entry["question"] == expected
 
 
-def test_audit_filters_before_pagination(client: TestClient, workshop: Workshop) -> None:
+def test_audit_filters_before_pagination(
+    client: TestClient, workshop: Workshop
+) -> None:
     database = Database(workshop.settings.database_path)
     with database.connect() as conn:
         ts = datetime.now(UTC).isoformat()
@@ -762,8 +770,12 @@ def test_audit_filters_before_pagination(client: TestClient, workshop: Workshop)
                 {"vehicle_id": VEHICLE, "question": f"Вопрос {index}"},
             )
         for _ in range(101):
-            append_audit(conn, ts, "mechanic-test", "agent_turn", {"vehicle_id": "OTHER"})
-            append_audit(conn, ts, "mechanic-test", "ticket_created", {"vehicle_id": VEHICLE})
+            append_audit(
+                conn, ts, "mechanic-test", "agent_turn", {"vehicle_id": "OTHER"}
+            )
+            append_audit(
+                conn, ts, "mechanic-test", "ticket_created", {"vehicle_id": VEHICLE}
+            )
 
     workshop.login(client, chief=True)
     params = {"vehicle_id": VEHICLE, "event": "agent_turn", "limit": 2}
