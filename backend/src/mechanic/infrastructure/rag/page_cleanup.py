@@ -2,7 +2,9 @@
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import pairwise
 from math import ceil
 from typing import TypedDict
 
@@ -125,23 +127,55 @@ def _adjacent_lines(first: TextLine, second: TextLine) -> bool:
     return 0.4 * height <= advance <= 2.3 * height and abs(indent) <= 3.5 * height
 
 
-def _join_wraps(lines: list[TextLine], hyphenated: set[str]) -> str:
-    output: list[str] = []
-    for index, line in enumerate(lines):
-        word_end = _WORD_END.search(lines[index - 1].text) if index else None
+def _join_wraps(
+    lines: list[TextLine], hyphenated: set[str], sorted_text: str | None = None
+) -> str:
+    wraps: dict[tuple[str, str], bool] = {}
+    for previous, line in pairwise(lines):
+        word_end = _WORD_END.search(previous.text)
         word_start = _WORD_START.match(line.text)
-        if not (word_end and word_start and _adjacent_lines(lines[index - 1], line)):
-            output.append(line.text)
-            continue
-        previous = output[-1]
-        wrapped = word_end[0] + word_start[0]
-        # Сохраняем дефис, если это написание есть в руководстве на одной строке.
-        prefix = previous if wrapped.lower() in hyphenated else previous[:-1]
-        output[-1] = prefix + line.text
+        if word_end and word_start and _adjacent_lines(previous, line):
+            wrapped = word_end[0] + word_start[0]
+            # Сохраняем дефис, если это написание есть в руководстве на одной строке.
+            wraps[previous.text, line.text] = wrapped.lower() in hyphenated
+
+    ordered = (
+        (normalize_spaces(line) for line in sorted_text.splitlines())
+        if sorted_text is not None
+        else (line.text for line in lines)
+    )
+    output: list[str] = []
+    previous_text = ""
+    for text in filter(None, ordered):
+        keep_hyphen = wraps.get((previous_text, text))
+        if keep_hyphen is None:
+            output.append(text)
+        else:
+            output[-1] = (output[-1] if keep_hyphen else output[-1][:-1]) + text
+        previous_text = text
     return "\n".join(output)
 
 
-def clean_pages(doc_id: str, pages: list[ExtractedPage]) -> list[PageRecord]:
+def _body_clip(
+    page: ExtractedPage, body: list[TextLine], removed: list[TextLine]
+) -> tuple[float, float, float, float] | None:
+    if not body or any(line.direction != (1.0, 0.0) for line in body):
+        return None
+    top = min(line.bbox[1] for line in body)
+    bottom = max(line.bbox[3] for line in body)
+    # Если колонтитул перекрывает строки, обрезка по высоте удалит часть текста.
+    if any(line.bbox[1] < bottom and line.bbox[3] > top for line in removed):
+        return None
+    return 0, top, page.width, bottom
+
+
+def clean_pages(
+    doc_id: str,
+    pages: list[ExtractedPage],
+    *,
+    read_sorted_body: Callable[[int, tuple[float, float, float, float]], str]
+    | None = None,
+) -> list[PageRecord]:
     margins = [
         {
             index: edge
@@ -180,15 +214,19 @@ def clean_pages(doc_id: str, pages: list[ExtractedPage]) -> list[PageRecord]:
             printed_page, module_code, removed = _module_footer(page, footer)
         else:
             printed_page, removed = _printed_footer(doc_id, pdf_page, page, footer)
-        text_clean = _join_wraps(
-            [
-                line
-                for index, line in enumerate(page.lines)
-                if index not in removed
-                and (edges.get(index), line.text) not in recurring
-            ],
-            hyphenated,
-        )
+        body: list[TextLine] = []
+        margins_to_remove: list[TextLine] = []
+        for index, line in enumerate(page.lines):
+            if index in removed or (edges.get(index), line.text) in recurring:
+                margins_to_remove.append(line)
+            else:
+                body.append(line)
+        sorted_text = None
+        if read_sorted_body and (clip := _body_clip(page, body, margins_to_remove)):
+            sorted_text = (
+                read_sorted_body(pdf_page, clip) if margins_to_remove else page.text_raw
+            )
+        text_clean = _join_wraps(body, hyphenated, sorted_text)
         records.append(
             {
                 "doc_id": doc_id,

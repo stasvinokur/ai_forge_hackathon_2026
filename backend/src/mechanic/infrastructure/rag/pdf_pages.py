@@ -1,6 +1,7 @@
 """Адаптер текстового слоя PDF на базе PyMuPDF."""
 
 from pathlib import Path
+from typing import cast
 
 import pymupdf
 
@@ -36,10 +37,18 @@ def extract_pdf_pages(path: Path, doc_id: str, expected_pages: int) -> list[Page
                     ExtractedPage(
                         width=layout["width"],
                         height=layout["height"],
-                        text_raw=text_page.extractText(),
+                        text_raw=cast(
+                            str, page.get_text(sort=True, textpage=text_page)
+                        ),
                         lines=tuple(lines),
                     )
                 )
+
+            def read_sorted_body(
+                number: int, clip: tuple[float, float, float, float]
+            ) -> str:
+                return cast(str, pdf[number - 1].get_text(sort=True, clip=clip))
+
+            return clean_pages(doc_id, pages, read_sorted_body=read_sorted_body)
     except pymupdf.FileDataError:
         raise ValueError("не удалось открыть PDF") from None
-    return clean_pages(doc_id, pages)

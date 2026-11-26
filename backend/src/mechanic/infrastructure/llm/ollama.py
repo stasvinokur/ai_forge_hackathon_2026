@@ -1,0 +1,288 @@
+"""Адаптер Ollama через OpenAI Chat Completions."""
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from time import perf_counter
+
+import httpx
+from openai import (
+    APIError,
+    APIResponseValidationError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    omit,
+)
+from openai.types.chat import (
+    ChatCompletion,
+    ChatCompletionFunctionToolParam,
+    ChatCompletionMessage,
+    ChatCompletionMessageParam,
+    ChatCompletionToolChoiceOptionParam,
+)
+from pydantic import BaseModel, ValidationError
+
+from mechanic.application.errors import ContractError, ExternalServiceError
+from mechanic.application.ports import (
+    LLMMessage,
+    LLMResult,
+    LLMTool,
+    LLMToolCall,
+    LLMUsage,
+)
+from mechanic.infrastructure.llm.pricing import load_pricing
+from mechanic.infrastructure.settings import Settings
+
+_FINAL_ANSWER = "final_answer"
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class OllamaResult(LLMResult):
+    """В usage суммируются известные токены, в attempt_usages None означает неизвестный расход."""
+
+    attempt_usages: tuple[LLMUsage | None, ...]
+
+
+class OllamaRequestError(ExternalServiceError):
+    """Ошибка запроса с данными о расходе по каждой попытке."""
+
+    attempt_usages: tuple[LLMUsage | None, ...] = ()
+
+
+class OllamaContractError(OllamaRequestError, ContractError):
+    """Ошибка контракта Ollama с данными о расходе."""
+
+
+async def _log_request(request: httpx.Request) -> None:
+    # repr(httpx.Headers) автоматически скрывает значение Authorization.
+    headers = httpx.Headers({"Authorization": request.headers["Authorization"]})
+    _log.debug("Запрос к Ollama %s %s", request.method, repr(headers))
+
+
+def _encode_message(message: LLMMessage) -> ChatCompletionMessageParam:
+    if message["role"] == "assistant":
+        return {
+            "role": "assistant",
+            "content": message["content"],
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in message.get("tool_calls", ())
+            ],
+        }
+    if message["role"] == "tool":
+        return {
+            "role": "tool",
+            "tool_call_id": message["tool_call_id"],
+            "content": message["content"],
+        }
+    if message["role"] == "system":
+        return {"role": "system", "content": message["content"]}
+    return {"role": "user", "content": message["content"]}
+
+
+def _encode_tool(tool: LLMTool) -> ChatCompletionFunctionToolParam:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters.model_json_schema(),
+        },
+    }
+
+
+def _encode_tool_choice(choice: str) -> ChatCompletionToolChoiceOptionParam:
+    if choice in ("auto", "none", "required"):
+        return choice
+    return {"type": "function", "function": {"name": choice}}
+
+
+def _read_message(
+    response: ChatCompletion,
+) -> tuple[str | None, tuple[LLMToolCall, ...], int] | None:
+    choices = getattr(response, "choices", None)
+    if not isinstance(choices, list) or not choices:
+        return None
+    message = getattr(choices[0], "message", None)
+    if not isinstance(message, ChatCompletionMessage):
+        return None
+    tool_calls = message.tool_calls or ()
+    try:
+        calls = tuple(
+            LLMToolCall(
+                id=call.id, name=call.function.name, arguments=call.function.arguments
+            )
+            for call in tool_calls
+            if call.type == "function"
+        )
+    except AttributeError, TypeError:
+        return None
+    return (
+        message.content,
+        calls,
+        len(tool_calls) + int(message.function_call is not None),
+    )
+
+
+def _final_answer_error(
+    calls: Sequence[LLMToolCall], tool_count: int, schema: type[BaseModel]
+) -> str | None:
+    if tool_count != 1 or len(calls) != 1 or calls[0].name != _FINAL_ANSWER:
+        return "Ожидался один вызов инструмента final_answer."
+    try:
+        schema.model_validate_json(calls[0].arguments, strict=True)
+    except ValidationError as error:
+        # Пересылаем только коды ошибок и имена полей из схемы.
+        problems: set[str] = set()
+        for item in error.errors(include_input=False):
+            code = item["type"]
+            field = item["loc"][0] if item["loc"] else None
+            problems.add(f"{field} ({code})" if field in schema.model_fields else code)
+        details = ", ".join(sorted(problems))
+        return f"Аргументы final_answer не прошли проверку ({details})."
+    return None
+
+
+def _total_usage(attempts: Sequence[LLMUsage | None]) -> LLMUsage:
+    known = [usage for usage in attempts if usage is not None]
+    costs = [usage.cost for usage in known if usage.cost is not None]
+    return LLMUsage(
+        prompt=sum(usage.prompt for usage in known),
+        completion=sum(usage.completion for usage in known),
+        cached_tokens=sum(usage.cached_tokens for usage in known),
+        cost=sum(costs, Decimal(0)) if len(costs) == len(attempts) else None,
+    )
+
+
+class OllamaOpenAICompatLLM:
+    def __init__(
+        self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        self._model = settings.llm_model
+        url = httpx.URL(settings.llm_base_url)
+        direct_cloud = (url.scheme, url.host, url.port) == ("https", "ollama.com", None)
+        key = settings.llm_api_key or (
+            settings.ollama_api_key if direct_cloud else None
+        )
+        pricing = load_pricing(settings.llm_pricing_path)
+        self._pricing = pricing.get(self._model)
+        if self._pricing is None and direct_cloud:
+            self._pricing = pricing.get(f"{self._model}:cloud") or pricing.get(
+                f"{self._model}-cloud"
+            )
+
+        http_client = httpx.AsyncClient(
+            transport=transport,
+            follow_redirects=False,
+            event_hooks={"request": [_log_request]},
+        )
+        self._client = AsyncOpenAI(
+            base_url=settings.llm_base_url,
+            api_key=key.get_secret_value() if key else "ollama",
+            timeout=settings.llm_timeout_s,
+            max_retries=0,
+            # SDK поддерживает httpx во время выполнения, но аннотирует httpx2.
+            http_client=http_client,  # pyright: ignore[reportArgumentType]
+        )
+
+    async def aclose(self) -> None:
+        await self._client.close()
+
+    async def chat(
+        self,
+        messages: Sequence[LLMMessage],
+        tools: Sequence[LLMTool] = (),
+        tool_choice: str = "auto",
+    ) -> OllamaResult:
+        start = perf_counter()
+        attempts: list[LLMUsage | None] = []
+        final_tool = next((tool for tool in tools if tool.name == _FINAL_ANSWER), None)
+        try:
+            while True:
+                attempts.append(None)
+                response = await self._complete(messages, tools, tool_choice)
+                attempts[-1] = self._usage(response)
+                message = _read_message(response)
+                if message is None and tool_choice != _FINAL_ANSWER:
+                    raise OllamaContractError("Ollama не вернул ответ модели.")
+                content, calls, tool_count = (
+                    message if message is not None else (None, (), 0)
+                )
+
+                if tool_choice != _FINAL_ANSWER and not any(
+                    call.name == _FINAL_ANSWER for call in calls
+                ):
+                    break
+                if final_tool is None:
+                    raise OllamaContractError("Инструмент final_answer не объявлен.")
+                error = _final_answer_error(calls, tool_count, final_tool.parameters)
+                if error is None:
+                    break
+                if len(attempts) == 2:
+                    raise OllamaContractError(
+                        f"Ollama не исправил итоговый ответ. {error}"
+                    )
+
+                # Невалидный JSON предыдущего вызова нельзя проигрывать в истории.
+                correction: LLMMessage = {
+                    "role": "user",
+                    "content": f"{error} Вызови только final_answer с аргументами по схеме.",
+                }
+                messages = [*messages, correction]
+                tools = [final_tool]
+                tool_choice = _FINAL_ANSWER
+        except OllamaRequestError as error:
+            error.attempt_usages = tuple(attempts)
+            raise
+
+        return OllamaResult(
+            content,
+            calls,
+            _total_usage(attempts),
+            (perf_counter() - start) * 1000,
+            tuple(attempts),
+        )
+
+    async def _complete(
+        self, messages: Sequence[LLMMessage], tools: Sequence[LLMTool], tool_choice: str
+    ) -> ChatCompletion:
+        try:
+            return await self._client.chat.completions.create(
+                model=self._model,
+                messages=[_encode_message(message) for message in messages],
+                tools=[_encode_tool(tool) for tool in tools] if tools else omit,
+                tool_choice=_encode_tool_choice(tool_choice) if tools else omit,
+                extra_body={"reasoning_effort": "none"},
+            )
+        except APITimeoutError:
+            failure = OllamaRequestError("Истекло время ожидания ответа Ollama.")
+        except APIStatusError as error:
+            failure = OllamaRequestError(f"Ollama вернул HTTP {error.status_code}.")
+        except APIResponseValidationError, ValueError:
+            failure = OllamaContractError("Ollama вернул ответ в неверном формате.")
+        except APIError:
+            failure = OllamaRequestError("Не удалось получить ответ Ollama.")
+        raise failure
+
+    def _usage(self, response: ChatCompletion) -> LLMUsage | None:
+        if not isinstance(response, ChatCompletion) or response.usage is None:
+            return None
+
+        usage = response.usage
+        prompt = getattr(usage, "prompt_tokens", None)
+        completion = getattr(usage, "completion_tokens", None)
+        if type(prompt) is not int or type(completion) is not int:
+            return None
+        cached = getattr(usage.prompt_tokens_details, "cached_tokens", None)
+        cached = min(prompt, max(0, cached)) if type(cached) is int else 0
+        cost = self._pricing.cost(prompt, completion, cached) if self._pricing else None
+        return LLMUsage(
+            prompt=prompt, completion=completion, cached_tokens=cached, cost=cost
+        )
