@@ -58,12 +58,15 @@ class AgentEvent:
         references содержит ссылки вида {doc_id, page} из правил применимости.
         Выдаётся сразу после проверки, до продолжения разговора с моделью.
     injection_warning: {message}. Выдаётся следом за verdict при срабатывании щита ML.
+    parts_offers: {designation, offers: [{title, url, domain, snippet}]}.
+        Результаты необязательного поиска в интернете.
     answer: {kind, sections, citations, refusal_reason}. sections содержит answer
         для direct либо observations, hypotheses, checks, repair, limitations для
         diagnostic. Источники показываются перед limitations. Каждый элемент
         citations содержит {designation, pdf_page, doc_id, chunk_id}; refusal_reason
         равен null либо коду причины отказа. При разночтении нормативов
         norms_conflict содержит строки {value, unit, designation, pdf_page, condition}.
+        При недоступности поиска parts_search_notice содержит сообщение для механика.
     ticket_draft: {draft_id, payload, state}. payload соответствует TicketRequest.
         cited_evidence хранит фрагменты для проверки заявки перед отправкой и
         остаётся внутри приложения. Сценарий чата добавляет в data ревизию и срочность.
@@ -78,6 +81,7 @@ class AgentEvent:
         "tool_started",
         "verdict",
         "injection_warning",
+        "parts_offers",
         "answer",
         "ticket_draft",
         "error",

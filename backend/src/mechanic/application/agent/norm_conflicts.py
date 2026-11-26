@@ -16,24 +16,44 @@ from mechanic.domain.rules.verifier import source_quantities
 
 _MAIN_BOLTS = "момент затяжки болтов крышек коренных подшипников"
 _TIE_BOLTS = "момент затяжки стяжных болтов крышек коренных подшипников"
-_TORQUE_QUESTION = re.compile(
-    r"(?=.*\b(?:момент\w*|усили\w*|затяж\w*|затян\w*|тян\w*)\b)"
-    r"(?=.*\bкоренн\w*\b)",
-    re.IGNORECASE | re.DOTALL,
+_FASTENER = r"(?:(?P<tie>стяжн\w*|горизонтальн\w*)\s+|вертикальн\w*\s+)?(?:болт\w*\s+)?"
+_BEARING_CAP = (
+    r"(?:крыш(?:к\w*|ек)\s+коренн\w*\s+(?:подшипник\w*|опор\w*)"
+    r"|коренн\w*\s+крыш(?:к\w*|ек)(?:\s+колен\w*)?)"
+)
+_TORQUE = r"(?:момент\w*|усили\w*|затяж\w*|затян\w*|тян\w*|затяг\w*)"
+_TORQUE_QUESTIONS = (
+    re.compile(
+        rf"\b{_TORQUE}\s+(?:(?:затяж\w*|затян\w*|тян\w*|затяг\w*)\s+)?"
+        rf"{_FASTENER}{_BEARING_CAP}\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\b{_FASTENER}{_BEARING_CAP}\s+(?:(?:каки\w*|како\w*|с|чем|на|сколько)\s+){{0,4}}"
+        rf"{_TORQUE}\b",
+        re.IGNORECASE,
+    ),
 )
 
 
 def requested_bearing_parameter(question: str) -> str | None:
-    if not _TORQUE_QUESTION.search(question):
-        return None
-    if re.search(r"\b(?:стяжн\w*|горизонтальн\w*)\b", question, re.IGNORECASE):
-        return _TIE_BOLTS
-    return _MAIN_BOLTS
+    matches = {
+        _TIE_BOLTS if match["tie"] else _MAIN_BOLTS
+        for pattern in _TORQUE_QUESTIONS
+        for match in pattern.finditer(question)
+    }
+    return matches.pop() if len(matches) == 1 else None
 
 
 def matching_quote(evidence: Evidence, quote: str) -> bool:
+    return source_quote(evidence, quote) is not None
+
+
+def source_quote(evidence: Evidence, quote: str) -> str | None:
     text = sanitize_external_text(evidence.text).text
-    return " ".join(quote.split()).casefold() in " ".join(text.split()).casefold()
+    pattern = r"\s+".join(re.escape(word) for word in quote.split())
+    match = re.search(pattern, text, re.IGNORECASE)
+    return match[0] if match and match[0] in evidence.text else None
 
 
 class SourcedNorm(NamedTuple):

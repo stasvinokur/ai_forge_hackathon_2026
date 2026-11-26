@@ -25,13 +25,16 @@ from mechanic.application.ports import (
     LLMToolCall,
     LLMUnavailableError,
     LLMUsage,
+    MechanicStore,
+    PartsSearchPort,
     VehicleRepo,
 )
-from mechanic.application.records import CheckContext
+from mechanic.application.records import CheckContext, PartsOffer, PartsOffers
 from mechanic.application.vehicle_checks import resolve_check
 from mechanic.domain.models import (
     Diagnosis,
     DiagnosisStatus,
+    DiagnosticSession,
     Evidence,
     Role,
     TicketDraft,
@@ -53,7 +56,7 @@ from mechanic.domain.rules.ticket_policy import (
 from mechanic.domain.rules.triage import TriageThresholds, assess_verdict
 from mechanic.domain.rules.verifier import verify_answer
 
-from .answer_sections import check_sections
+from .answer_sections import check_sections, with_check_norms
 from .events import AgentEvent, VerdictSnapshot, evidence_citations
 from .norm_conflicts import (
     SourcedNorm,
@@ -61,9 +64,11 @@ from .norm_conflicts import (
     matching_quote,
     norm_conflicts,
     requested_bearing_parameter,
+    source_quote,
     sourced_norms,
 )
 from .operation import asks_about_operation, operation_rules, with_source_mode
+from .parts import find_part
 from .prompts import SYSTEM_PROMPT
 from .refusal import (
     FAULT_CODE,
@@ -74,6 +79,7 @@ from .refusal import (
     Refusal,
     RefusalPolicy,
 )
+from .source_terms import term_keys
 from .tools import (
     DIRECT_FINAL_ANSWER,
     FINAL_ANSWER,
@@ -85,6 +91,7 @@ from .tools import (
     GetDiagnosisArgs,
     ReadPageArgs,
     SearchManualArgs,
+    SearchPartsArgs,
     ToolArgs,
     validation_detail,
 )
@@ -108,22 +115,35 @@ _EXPLICIT_DIAGNOSIS = re.compile(
 )
 _REFERENCE_CONDITION = re.compile(
     r"\b(?:при\s+как(?:ом|ой|их)|како[ея])\s+"
-    r"(?:давлени\w*|температур\w*|частот\w*|оборот\w*|момент\w*)\b",
+    r"(?:давлени\w*|температур\w*|частот\w*|оборот\w*|момент\w*)\b|"
+    r"\bкогда\s+(?:\w+\s+){0,3}(?:ламп\w*|сигнал\w*)\b",
+    re.IGNORECASE,
+)
+_QUICK_QUESTION = re.compile(
+    r"(?:почему\s+(?:это\s+)?опасно|чем\s+(?:это|отклонение)\s+(?:опасно|грозит)|"
+    r"какие\s+(?:тут\s+)?риски|(?:какой\s+)?момент\s+затяжки|"
+    r"(?:как|что)\s+(?:это\s+)?(?:проверить|осмотреть)(?:\s+(?:этот узел|сначала|в первую очередь))?|"
+    r"с чего (?:начать|начинать)(?:\s+(?:проверку|осмотр|диагностику))?)[?.!\s]*",
     re.IGNORECASE,
 )
 _SIMPLIFIED = "Помощник работает в упрощённом режиме."
+_PARTS_UNAVAILABLE = "Поиск запчастей сейчас недоступен"
 
 
 @dataclass(frozen=True, slots=True)
 class TurnContext:
     vehicle: Vehicle
-    session_id: str | None
+    session: DiagnosticSession | None
     login: str
     role: Role
 
     @property
     def engine(self) -> str:
         return self.vehicle.engine_model
+
+    @property
+    def session_id(self) -> str | None:
+        return self.session.session_id if self.session else None
 
 
 @dataclass(slots=True)
@@ -137,6 +157,9 @@ class _Turn:
     question: str
     on_usage: Callable[[LLMUsage], None] | None
     evidence: dict[str, Evidence] = field(default_factory=dict)
+    manual_quotes: dict[str, Evidence] = field(default_factory=dict)
+    parts_citations: dict[str, Evidence] = field(default_factory=dict)
+    parts_unavailable: bool = False
     check: CheckContext | None = None
     diagnosis_data: dict[str, JsonValue] | None = None
     low_relevance: bool = False
@@ -179,6 +202,8 @@ class Agent:
         urgency_rules: Mapping[str, UrgencyRule],
         norms: Sequence[Norm] = (),
         refusal_policy: RefusalPolicy | None = None,
+        parts_search: PartsSearchPort | None = None,
+        store: MechanicStore | None = None,
     ) -> None:
         self._vehicles = vehicles
         self._diagnostics = diagnostics
@@ -192,6 +217,8 @@ class Agent:
         self._urgency_rules = urgency_rules
         self._norms = tuple(norms)
         self._refusal_policy = refusal_policy or RefusalPolicy()
+        self._parts_search = parts_search
+        self._store = store
 
     async def run_turn(
         self,
@@ -212,10 +239,10 @@ class Agent:
         подтверждению осмотра для выбранной проверки соответственно.
         """
         try:
-            vehicle = (
-                self._vehicles.get_vehicle(vehicle_id)
+            vehicle, session = (
+                (self._vehicles.get_vehicle(vehicle_id), None)
                 if session_id is None
-                else resolve_check(self._vehicles, vehicle_id, session_id)[0]
+                else resolve_check(self._vehicles, vehicle_id, session_id)
             )
         except NotFound as error:
             yield AgentEvent("error", {"message": str(error)})
@@ -225,7 +252,7 @@ class Agent:
         draft_requested = draft_requested or _requests_draft(question)
         operational = asks_about_operation(question)
         turn = _Turn(
-            TurnContext(vehicle, session_id, user.login, user.role),
+            TurnContext(vehicle, session, user.login, user.role),
             draft_requested,
             inspection_confirmed,
             draft_requested
@@ -242,7 +269,7 @@ class Agent:
                 async for event in self._run(
                     turn, question, cached_check, announce_check
                 ):
-                    yield event
+                    yield _with_parts_context(turn, event)
             except LLMRequestError as error:
                 unavailable = isinstance(error, LLMUnavailableError)
                 if unavailable or (
@@ -251,7 +278,7 @@ class Agent:
                     and not turn.diagnosis_attempted
                 ):
                     async for event in self._fallback(turn, question):
-                        yield event
+                        yield _with_parts_context(turn, event)
                 if not unavailable:
                     raise
         except (ExternalServiceError, NotFound) as error:
@@ -315,6 +342,14 @@ class Agent:
             yield conflict
             return
 
+        if (
+            turn.operational
+            and not turn.draft_requested
+            and operation_rules(context.engine, question, None)
+        ):
+            yield self._operation_answer(turn, question)
+            return
+
         session = context.session_id or "не выбрана"
         draft_access = (
             "разрешён по просьбе механика" if turn.draft_requested else "не запрошен"
@@ -327,18 +362,14 @@ class Agent:
             else "заполни только sections.answer и начни с ответа на вопрос"
         )
         instructions = f"Вид ответа на этот ход — {kind}, {sections}."
+        reference_question = not (turn.operational or turn.diagnostic) and bool(
+            _REFERENCE_CONDITION.search(question)
+        )
         if turn.operational and not turn.draft_requested:
             instructions += (
                 " Это вопрос о перемещении машины. Укажи operation_decision=true."
             )
-            rules = operation_rules(context.engine, question, None)
-            if rules:
-                instructions += (
-                    " Приложение уже подобрало справочное правило для названного условия. "
-                    "Поиск и результат проверки для него не нужны. Переходи к итоговому ответу.\n"
-                    + "\n".join(rule.advice for rule in rules)
-                )
-        elif not turn.diagnostic and _REFERENCE_CONDITION.search(question):
+        elif reference_question:
             instructions += (
                 " Механик спрашивает справочное значение или условие из руководства. "
                 "Ответь по источнику. Результат выбранной проверки для этого не нужен."
@@ -358,6 +389,8 @@ class Agent:
             final_tool if tool.name == FINAL_ANSWER.name else tool
             for tool in TOOLS
             if (tool.name != "draft_ticket" or turn.draft_requested)
+            and (tool.name != "search_parts" or self._parts_search is not None)
+            and (tool.name != "get_diagnosis" or not reference_question)
         )
         # Последний раунд оставляем для исправления чисел. В предпоследнем
         # просим финальный ответ, даже если модель хотела продолжить поиск.
@@ -418,6 +451,10 @@ class Agent:
                     if final_only and call.name != FINAL_ANSWER.name:
                         raise _ToolRejected("Завершите ход через final_answer.")
                     args = _parse_call(call, turn)
+                    if reference_question and isinstance(args, GetDiagnosisArgs):
+                        raise _ToolRejected(
+                            "Для справочного вопроса используйте руководство."
+                        )
                     yield AgentEvent("tool_started", {"tool": call.name})
                     if isinstance(args, FinalAnswerArgs):
                         if len(result.tool_calls) != 1:
@@ -426,14 +463,11 @@ class Agent:
                                 "затем вызовите final_answer отдельно."
                             )
                         operational = (
-                            turn.operational or args.operation_decision
+                            turn.operational
+                            or (args.operation_decision and not turn.diagnostic)
                         ) and not turn.draft_requested
                         if operational:
-                            if (
-                                context.session_id is not None
-                                and turn.check is None
-                                and not operation_rules(context.engine, question, None)
-                            ):
+                            if context.session_id is not None and turn.check is None:
                                 raise _ToolRejected(
                                     "Сначала получите результат выбранной проверки."
                                 )
@@ -517,20 +551,45 @@ class Agent:
             return await self._search(turn, args.query)
         if isinstance(args, ReadPageArgs):
             evidence = self._read_page(turn, args.doc_id, args.pdf_page)
+            turn.manual_quotes.update((item.chunk_id, item) for item in evidence)
             return _ToolResult([_evidence_for_prompt(item) for item in evidence])
+        if isinstance(args, SearchPartsArgs):
+            return await self._search_parts(turn, args.designation)
         if isinstance(args, DraftTicketArgs):
             return self._draft(turn, args)
-        turn.history_read = bool(turn.context.vehicle.sessions)
+        return self._history(turn)
+
+    def _history(self, turn: _Turn) -> _ToolResult:
+        context = turn.context
+        sessions = sorted(context.vehicle.sessions, key=lambda item: item.checked_at)
+        future = {
+            item.session_id
+            for item in sessions
+            if context.session is not None
+            and item.checked_at > context.session.checked_at
+        }
+        turn.history_read = True
+        tickets = (
+            self._store.list_ticket_history(context.vehicle.vehicle_id)
+            if self._store
+            else ()
+        )
         return _ToolResult(
-            [
-                {
-                    **_diagnosis_for_prompt(session),
-                    "checked_at": session.checked_at.isoformat(),
-                }
-                for session in sorted(
-                    turn.context.vehicle.sessions, key=lambda item: item.checked_at
-                )
-            ]
+            {
+                "checks": [
+                    {
+                        **_diagnosis_for_prompt(session),
+                        "checked_at": session.checked_at.isoformat(),
+                    }
+                    for session in sessions
+                    if session.session_id not in future
+                ],
+                "tickets": [
+                    item.model_dump(mode="json")
+                    for item in tickets
+                    if item.session_id not in future
+                ],
+            }
         )
 
     async def _diagnose(self, turn: _Turn, session_id: str) -> _ToolResult:
@@ -703,33 +762,35 @@ class Agent:
 
     def _operation_answer(self, turn: _Turn, question: str) -> AgentEvent:
         context = turn.context
-        diagnosis = turn.diagnosis or next(
-            (
-                check
-                for check in context.vehicle.sessions
-                if check.session_id == context.session_id
-            ),
-            None,
-        )
+        diagnosis = turn.diagnosis or context.session
         messages = []
         sources: dict[str, Evidence] = {}
         allowed_docs = self._manuals_by_engine[context.engine]
-        for rule in operation_rules(context.engine, question, diagnosis):
+        rules = operation_rules(context.engine, question, None) or operation_rules(
+            context.engine, question, diagnosis
+        )
+        for rule in rules:
             if rule.doc_id not in allowed_docs:
                 continue
-            evidence = {
-                item.chunk_id: item
-                for page in rule.pages
-                for item in self._page_evidence(context.engine, rule.doc_id, page)
-                if item.source_mode == "operation" and matching_quote(item, rule.quote)
-            }
+            evidence: dict[str, Evidence] = {}
+            quote = None
+            for page in rule.pages:
+                for item in self._page_evidence(context.engine, rule.doc_id, page):
+                    if item.source_mode != "operation" or not (
+                        excerpt := source_quote(item, rule.quote)
+                    ):
+                        continue
+                    normalized = " ".join(excerpt.split())
+                    quote = quote or normalized
+                    if normalized == quote:
+                        evidence[item.chunk_id] = item
             if (
-                evidence
+                quote
                 and verify_answer(
-                    rule.advice, cited_chunk_ids=evidence, evidence=evidence.values()
+                    quote, cited_chunk_ids=evidence, evidence=evidence.values()
                 ).ok
             ):
-                messages.append(rule.advice)
+                messages.append(f"«{quote}»")
                 sources.update(evidence)
         if not sources:
             return self._refusal_answer(turn, OPERATION_DATA_MISSING)
@@ -748,7 +809,43 @@ class Agent:
         if not accepted:
             turn.low_relevance = True
             return _ToolResult({"evidence": [], "message": LOW_RELEVANCE.message})
+        turn.manual_quotes.update((item.chunk_id, item) for item in accepted)
         return _ToolResult([_evidence_for_prompt(item) for item in accepted])
+
+    async def _search_parts(self, turn: _Turn, designation: str) -> _ToolResult:
+        if self._parts_search is None:
+            raise _ToolRejected("Поиск запчастей выключен.")
+        part = find_part(designation, turn.manual_quotes.values())
+        if part is None:
+            raise _ToolRejected(
+                "Передайте точное обозначение детали с наименованием из фрагмента "
+                "руководства, процитированного в этом ходе."
+            )
+        source, name = part
+        turn.parts_citations[source.chunk_id] = source
+        try:
+            results = await self._parts_search.search(f"{designation} {name} купить")
+        except ExternalServiceError:
+            turn.parts_unavailable = True
+            return _ToolResult({"message": _PARTS_UNAVAILABLE})
+
+        offers: list[PartsOffer] = []
+        for result in results[:5]:
+            title = sanitize_external_text(result.title)
+            snippet = sanitize_external_text(result.snippet)
+            offers.append(
+                result.model_copy(
+                    update={
+                        "title": title.text.strip(),
+                        "snippet": snippet.text.strip(),
+                    }
+                )
+            )
+        found = PartsOffers(designation=designation, offers=tuple(offers))
+        return _ToolResult(
+            {"count": len(offers)},
+            (AgentEvent("parts_offers", found.model_dump(mode="json")),),
+        )
 
     async def _find(self, turn: _Turn, query: str, *, k: int) -> tuple[Evidence, ...]:
         engine = turn.context.engine
@@ -839,7 +936,7 @@ class Agent:
             yield _with_simplified_notice(self._operation_answer(turn, question))
             return
         if not turn.diagnostic or context.session_id is None:
-            fragments = await self._find(turn, question, k=3)
+            fragments = await self._fallback_reference(turn, question)
             answer = (
                 _direct_answer(_quoted_fragments(fragments), fragments)
                 if fragments
@@ -936,6 +1033,43 @@ class Agent:
             _answer_event(answer, checked.evidence, sections=checked.sections)
         )
 
+    async def _fallback_reference(
+        self, turn: _Turn, question: str
+    ) -> tuple[Evidence, ...]:
+        if not _QUICK_QUESTION.fullmatch(question.strip()):
+            return await self._find(turn, question, k=3)
+
+        check = turn.diagnosis or turn.context.session
+        if (
+            check is None
+            or check.status != DiagnosisStatus.ANOMALY
+            or not check.anomaly_type
+        ):
+            return ()
+        code, engine = check.anomaly_type, turn.context.engine
+        terms = self._fault_terms.get(code)
+        if not terms or self._refusal_policy.check_applicability(
+            engine, code, self._applicability
+        ):
+            return ()
+        node_terms = (*terms.common, *terms.by_engine.get(engine, ()))
+        query = " ".join((question, code, *dict.fromkeys(node_terms)))
+        fragments = await self._find(turn, query, k=5)
+        node_keys = [
+            term_keys(term) - {"низк", "двиг", "рабо", "шум"} for term in node_terms
+        ]
+        needs_torque = "затяжки" in question.casefold()
+        relevant = []
+        for item in fragments:
+            keys = term_keys(sanitize_external_text(item.text).text)
+            if needs_torque and not {"моме", "затя"} <= keys:
+                continue
+            if any(node and node <= keys for node in node_keys):
+                relevant.append(item)
+        return (
+            tuple(relevant[:3]) if self._refusal_policy.accepts_search(relevant) else ()
+        )
+
     async def _finish(
         self,
         turn: _Turn,
@@ -950,7 +1084,11 @@ class Agent:
         elif turn.low_relevance and not turn.evidence:
             refusal = LOW_RELEVANCE
         if answer.refusal_reason is not None:
-            yield self._refusal_answer(turn, refusal)
+            if turn.explicit_diagnosis and turn.check is not None:
+                async for event in self._fallback(turn, turn.question):
+                    yield event
+            else:
+                yield self._refusal_answer(turn, refusal)
             return
         if answer.kind == "diagnostic" and turn.diagnosis is None:
             raise _ToolRejected(
@@ -987,7 +1125,7 @@ class Agent:
                         and amended.kind == answer.kind
                     ):
                         answer = amended
-                        if answer.operation_decision and not turn.draft_requested:
+                        if answer.operation_decision and not turn.diagnostic:
                             yield (
                                 self._operation_answer(turn, turn.question)
                                 if turn.context.session_id is None
@@ -1001,6 +1139,14 @@ class Agent:
             except ExternalServiceError, _ToolRejected:
                 # Уже полученный ответ можно отдать после локальной очистки.
                 pass
+        code = (
+            turn.diagnosis.anomaly_type if turn.diagnostic and turn.diagnosis else None
+        )
+        norms = self._applicable_norms(turn.context.engine, code)
+        if code and answer.kind == "diagnostic" and not turn.draft_requested:
+            verification = with_check_norms(
+                verification, sourced_norms(norms, turn.evidence.values())
+            )
         history_answer = (
             turn.history_read
             and not turn.low_relevance
@@ -1016,10 +1162,9 @@ class Agent:
         event = _answer_event(
             answer, verification.evidence, sections=verification.sections
         )
-        code = (
-            turn.diagnosis.anomaly_type if turn.diagnostic and turn.diagnosis else None
-        )
-        norms = self._applicable_norms(turn.context.engine, code)
+        if not turn.diagnostic:
+            parameter = requested_bearing_parameter(turn.question)
+            norms = [norm for norm in norms if norm.parameter == parameter]
         cited = {item.chunk_id for item in verification.evidence}
         conflicts = tuple(
             entries
@@ -1060,6 +1205,27 @@ def _requests_draft(question: str) -> bool:
     ):
         return False
     return _DRAFT_REQUEST.search(text) is not None
+
+
+def _with_parts_context(turn: _Turn, event: AgentEvent) -> AgentEvent:
+    if event.event != "answer" or not turn.parts_citations:
+        return event
+    citations = event.data["citations"]
+    assert isinstance(citations, list)
+    data = {
+        **event.data,
+        "citations": [
+            *citations,
+            *(
+                citation
+                for citation in evidence_citations(tuple(turn.parts_citations.values()))
+                if citation not in citations
+            ),
+        ],
+    }
+    if turn.parts_unavailable:
+        data["parts_search_notice"] = _PARTS_UNAVAILABLE
+    return replace(event, data=data)
 
 
 def _parse_call(call: LLMToolCall, turn: _Turn) -> ToolArgs:

@@ -10,14 +10,42 @@ from mechanic.domain.models import Evidence, ManualPage
 from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
 
 FAULT_CODE = re.compile(r"(?<!\w)F(?:0[1-9]|1[0-4])(?!\w)", re.IGNORECASE)
-_MODEL_ID = r"\d+[\w]*(?:[.-]\d+[\w]*)*"
+_DASH = r"[-‐‑–—]"
+_MODEL_ID = rf"(?:[a-z]{{1,6}}\s*{_DASH}?\s*)?\d+[^\W_]*(?:[.,-]\d+[^\W_]*)*"
+_ENGINE_NOUN = r"(?:двигател[ьяюеями]+|мотор[ауеом]*)"
+_ENGINE_MAKE = r"(?:ЯМЗ|YAMZ|ЗМЗ|ZMZ|КАМАЗ|ММЗ|УМЗ|ВАЗ|ТМЗ|CUMMINS|камминз|камминс)"
 _ENGINE_MODEL = re.compile(
-    rf"\b(?P<known>ЯМЗ|ЗМЗ|КАМАЗ|ММЗ|УМЗ|ВАЗ|ТМЗ|CUMMINS)"
-    rf"(?:овск(?:ий|ого|ому|им|ом))?\s*[-‐‑–—]?\s*(?P<model>{_MODEL_ID})"
-    rf"|\b(?:двигател[ьяюеями]+|мотор[ауеом]*)\s+"
-    rf"(?P<make>[a-zа-яё]{{1,16}})\s*[-‐‑–—]\s*(?P<other>{_MODEL_ID})",
+    rf"\b(?P<known>{_ENGINE_MAKE})(?:овск(?:ий|ого|ому|им|ом)|а|е|у|ом)?"
+    rf"\s*(?:(?:модел\w*|сери\w*)\s+)?{_DASH}?\s*(?P<model>{_MODEL_ID})"
+    rf"|\b{_ENGINE_NOUN}\s+(?:(?:модел\w*|сери\w*)\s+)?"
+    rf"(?:(?P<make>[a-zа-яё]{{2,16}})(?:\s*{_DASH}\s*|\s+)(?P<other>{_MODEL_ID})"
+    rf"|(?P<bare>[a-z]{{1,6}}{_DASH}?\d+[a-z0-9.-]*\b))",
     re.IGNORECASE,
 )
+_ENGINE_ALIASES = {
+    "yamz": "ямз",
+    "zmz": "змз",
+    "камминз": "cummins",
+    "камминс": "cummins",
+}
+_INJECTOR_CHECK = re.compile(
+    r"\b(?:проверить|проверять|осмотреть|диагностировать)\s+"
+    r"(?:(?:штатн\w*|топливн\w*|исправност\w*|работоспособност\w*)\s+)*форсунк\w*\b"
+    r"|\b(?:исправн\w*|работа\w*|жив\w*)\s+ли\s+(?:штатн\w*\s+)?форсунк\w*\b",
+    re.IGNORECASE,
+)
+_CARBURETOR_PART = re.compile(
+    r"\b(?:карбюратор|корпус|жикл[её]р|распылител)\w*\b", re.IGNORECASE
+)
+_TURBO_ALIAS = re.compile(r"\bтурбин(?:а|у|ы|е|ой|ою)\b", re.IGNORECASE)
+_COMPONENT_INSPECTION = re.compile(
+    r"\bкак\s+(?:можно\s+)?(?:проверить|осмотреть|оценить|понять|определить)\b",
+    re.IGNORECASE,
+)
+
+
+def _engine_key(name: str) -> str:
+    return re.sub(rf"\s|{_DASH}", "", name.casefold()).replace(",", ".")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,20 +93,17 @@ class RefusalPolicy:
         matrix: ApplicabilityMatrix,
         fault_terms: Mapping[str, FaultTerms],
     ) -> Refusal | ComponentAnswer | None:
-        known_engines = {name.casefold() for name in manuals_by_engine}
-        mentioned = {
-            re.sub(
-                r"(?<=\d)-(?:м|го|й)$",
-                "",
-                f"{match['known'] or match['make']}-{match['model'] or match['other']}".casefold(),
-            )
-            for match in _ENGINE_MODEL.finditer(question)
-        }
+        known_engines = {_engine_key(name) for name in manuals_by_engine}
+        mentioned = set()
+        for match in _ENGINE_MODEL.finditer(question):
+            make = (match["known"] or match["make"] or "").casefold()
+            model = match["model"] or match["other"] or match["bare"]
+            mentioned.add(_engine_key(_ENGINE_ALIASES.get(make, make) + model))
         if not manuals_by_engine.get(engine) or mentioned - known_engines:
             return Refusal(
                 "unsupported_engine", "В базе нет руководства для указанного двигателя."
             )
-        if mentioned - {engine.casefold()}:
+        if mentioned - {_engine_key(engine)}:
             return Refusal(
                 "different_engine",
                 "Выберите машину с двигателем, о котором спрашиваете.",
@@ -90,12 +115,25 @@ class RefusalPolicy:
             terms = fault_terms.get(code)
             if code in codes:
                 return self.check_applicability(engine, code, matrix)
-            if terms is not None and _mentions_node(question, terms, engine):
+            if (
+                code == "F08"
+                and applicability.ref
+                and "карбюратор" in applicability.reason.casefold()
+                and _INJECTOR_CHECK.search(question)
+                and not _CARBURETOR_PART.search(question)
+            ):
+                return ComponentAnswer(
+                    "В штатной комплектации у этого двигателя карбюраторная система питания. "
+                    "Отдельных форсунок впрыска у неё нет. Если речь о детали карбюратора, "
+                    "уточните, какую деталь или какой симптом нужно проверить.",
+                    applicability.ref,
+                )
+            if (terms is not None and _mentions_node(question, terms, engine)) or (
+                code == "F09" and _TURBO_ALIAS.search(question)
+            ):
                 # Вопрос о проверке узла допускает справочный ответ о комплектации.
                 # Запрос неприменимого норматива и явный код требуют отказа.
-                if applicability.ref and re.search(
-                    r"\bкак\s+(?:можно\s+)?проверить\b", question, re.IGNORECASE
-                ):
+                if applicability.ref and _COMPONENT_INSPECTION.search(question):
                     return ComponentAnswer(applicability.reason, applicability.ref)
                 return self.check_applicability(engine, code, matrix)
         return None
