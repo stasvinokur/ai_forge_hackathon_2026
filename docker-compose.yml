@@ -35,13 +35,14 @@ services:
     build: &backend-build
       context: .
       dockerfile: backend/Dockerfile
-    command: [uvicorn, mechanic.bootstrap:app, --host, 0.0.0.0, --port, "8000", --proxy-headers]
+    command: [uvicorn, mechanic.bootstrap:app, --host, 0.0.0.0, --port, "8000", --proxy-headers, --no-access-log]
     env_file: .env
     environment:
       MOCK_ML_URL: http://mock-ml:8001
       MOCK_TOIR_URL: http://mock-toir:8002
       VEHICLES_PATH: /app/mocks/data/vehicles.json
       FAULT_TYPES_PATH: /app/mocks/data/fault_types.json
+      # Frontend Caddy передаёт проверенный адрес клиента одним значением X-Forwarded-For.
       FORWARDED_ALLOW_IPS: "172.30.29.2"
       LLM_PRICING_PATH: /etc/mechanic/pricing.yaml
       DATABASE_PATH: /app/var/mechanic.sqlite

@@ -1,7 +1,9 @@
 {
 	admin off
 	servers {
+		# Внешний Caddy передаёт IP клиента. При прямом запросе используется адрес соединения.
 		trusted_proxies static 172.30.29.3
+		trusted_proxies_strict
 	}
 }
 
@@ -18,6 +20,7 @@
 	handle @api {
 		# Caddy сразу передаёт ответы text/event-stream.
 		reverse_proxy backend:8000 {
+			# В Uvicorn передаётся один проверенный IP вместо всей цепочки X-Forwarded-For.
 			header_up X-Forwarded-For {client_ip}
 		}
 	}
