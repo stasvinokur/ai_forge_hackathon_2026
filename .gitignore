@@ -10,6 +10,7 @@
 # Исходные материалы вне git (лимит GitHub 100 МБ; PDF подтягивает make manuals)
 docs/007_хакатон_ИИ.zip
 *.pdf
+!/Цифровой механик — презентация.pdf
 data/manuals/
 docs/audio/
 docs/*.mp4
