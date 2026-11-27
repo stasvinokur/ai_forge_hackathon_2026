@@ -9,6 +9,7 @@ from pydantic import JsonValue
 from mechanic.application.agent import Agent, AgentEvent, RefusalPolicy
 from mechanic.application.agent.answer_sections import check_sections
 from mechanic.application.agent.operation import RELEASE_RECOMMENDATION
+from mechanic.application.agent.refusal import reports_missing_information
 from mechanic.application.agent.tools import AnswerSections, FinalAnswerArgs
 from mechanic.application.errors import ExternalServiceError
 from mechanic.application.ports import (
@@ -27,6 +28,7 @@ from mechanic.domain.rules.ticket_policy import TicketPolicyError
 from mechanic.infrastructure.config_files import (
     load_applicability,
     load_fault_terms,
+    load_manufacturer_contacts,
     load_norms,
     load_parts_kits,
     load_procedure_actions,
@@ -37,7 +39,6 @@ from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
 from mechanic.infrastructure.llm.template import TemplateLLM
 from mechanic.infrastructure.manual_pages import IndexedManualPages
 
-ROOT = Path(__file__).resolve().parents[2]
 MECHANIC = User(login="mechanic", role=Role.MECHANIC)
 PRESSURE = "yamz236_re:019:02"
 REPAIR = "yamz236_re:053:01"
@@ -49,6 +50,13 @@ REPAIR_CONCLUSION = "По проверке выявлено отклонение
 OIL_KIT = ["236-1011048-Б", "236-1012010-А3"]
 CYLINDER_HEAD = "236-1003014-И3"
 CYLINDER_HEAD_CHUNK = "yamz236_rk:072:01"
+BLUETOOTH_QUESTION = "Как настроить автоматическую отправку кодов двигателя по Bluetooth?"
+BLUETOOTH_AUDIT_ANSWER = (
+    "В руководстве по двигателю ЯМЗ-236М2 такой функции и настроек нет: "
+    "ни автоматическая отправка кодов двигателя, ни передача данных по Bluetooth в нём не описаны.\n"
+    "Настройку канала передачи данных следует искать в инструкции по автомобилю "
+    "или в документации на установленное диагностическое оборудование, а не в руководстве двигателя."
+)
 
 
 @pytest.fixture(scope="module")
@@ -57,8 +65,8 @@ def pages(real_manual_pages: IndexedManualPages) -> IndexedManualPages:
 
 
 @pytest.fixture(scope="module")
-def repo() -> JsonVehicleRepo:
-    return JsonVehicleRepo(ROOT / "mocks/data/vehicles.json")
+def repo(vehicles_data_path: Path) -> JsonVehicleRepo:
+    return JsonVehicleRepo(vehicles_data_path)
 
 
 class ScriptedLLM:
@@ -159,6 +167,7 @@ def _make_agent(
     norms: tuple[Norm, ...] | None = None,
     parts: PartsSearchPort | None = None,
     with_kits: bool = False,
+    with_contacts: bool = False,
 ) -> Agent:
     return Agent(
         vehicles=repo,
@@ -177,6 +186,7 @@ def _make_agent(
         parts_kits=load_parts_kits() if with_kits else None,
         refusal_policy=policy,
         parts_search=parts,
+        manufacturer_contacts=load_manufacturer_contacts() if with_contacts else None,
     )
 
 
@@ -1701,6 +1711,111 @@ async def test_refusal_uses_a_grounded_inspection_without_referral(
     assert f"«{inspection}»" in str(answer["sections"])
     assert "сервис" not in str(answer["sections"])
     assert chunk.chunk_id in str(answer["citations"])
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        BLUETOOTH_AUDIT_ANSWER,
+        "В руководстве этого нет.",
+        "В руководстве по двигателю такой функции нет.",
+        "В руководстве эта настройка не описана.",
+        "В руководстве по этому двигателю подключение не описано.",
+        "Настройки Bluetooth не описаны в руководстве.",
+        "В руководстве способ настройки не приводится.",
+        "В руководстве отсутствует описание подключения.",
+        "В руководстве отсутствуют какие-либо сведения о Bluetooth.",
+        "В руководстве инструкции по подключению отсутствуют.",
+        "Описание Bluetooth отсутствует в руководстве.",
+        "Руководство не содержит сведений об этой функции.",
+    ],
+)
+def test_recognizes_missing_manual_information(message: str) -> None:
+    assert reports_missing_information(message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_retry", [False, True])
+async def test_m9_bluetooth_audit_answer_uses_standard_refusal_and_contact(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, after_retry: bool
+) -> None:
+    source = pages.read_page("yamz236_re", 48, "ЯМЗ-236М2")[0]
+    steps = [_call("search_manual", query=BLUETOOTH_QUESTION)]
+    if after_retry:
+        steps.append(_direct_final("Задайте интервал 9876 секунд.", source.chunk_id))
+    steps.append(_direct_final(BLUETOOTH_AUDIT_ANSWER, source.chunk_id))
+    llm = ScriptedLLM(*steps)
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch(source), with_contacts=True),
+        BLUETOOTH_QUESTION,
+        session_id=None,
+    )
+    answer = _data(events, "answer")
+    assert answer["status"] == "not_found"
+    assert answer["refusal_reason"] == "insufficient_data"
+    sections = answer["sections"]
+    assert isinstance(sections, dict)
+    message = str(sections["answer"])
+    assert "В руководстве нет ответа на этот вопрос." in message
+    assert "Сфотографируйте маркировку узла" in message
+    assert (
+        "Проверьте, описана ли нужная настройка в инструкции по автомобилю "
+        "или в документации на установленное диагностическое оборудование."
+    ) in message
+    configured = load_manufacturer_contacts()["yamz236_re"]
+    contact = answer["manufacturer_contact"]
+    assert isinstance(contact, dict)
+    assert contact["organization"] == configured.organization
+    assert contact["quote"] == configured.quote
+    citation = contact["citation"]
+    assert answer["citations"] == [citation]
+    assert isinstance(citation, dict)
+    assert citation["pdf_page"] == configured.page
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "В руководстве предписано проверить уровень масла перед пуском.",
+        "В руководстве указано, что эксплуатация не допускается при утечке топлива.",
+        "В руководстве указан предельный зазор: не более 0,5 мм.",
+        "В руководстве указано, что в системе отсутствует датчик давления масла.",
+    ],
+)
+async def test_grounded_manual_answer_survives_refusal_classification(
+    repo: JsonVehicleRepo, synthetic_manual_pages: IndexedManualPages, instruction: str
+) -> None:
+    source = synthetic_manual_pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")[0].model_copy(
+        update={"text": instruction}
+    )
+    llm = ScriptedLLM(
+        _call("search_manual", query="проверка по руководству"),
+        _direct_final(instruction, source.chunk_id),
+    )
+    events = await _run(
+        _make_agent(repo, synthetic_manual_pages, llm, search=FixtureSearch(source)),
+        "Что сказано в руководстве?",
+        session_id=None,
+    )
+    answer = _data(events, "answer")
+    assert answer["status"] == "answered"
+    assert answer["refusal_reason"] is None
+    assert answer["sections"] == {"answer": instruction}
+    assert answer["citations"]
+
+
+def test_referral_filter_preserves_documentation_step(
+    synthetic_manual_pages: IndexedManualPages,
+) -> None:
+    source = synthetic_manual_pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")[0]
+    step = BLUETOOTH_AUDIT_ANSWER.splitlines()[1]
+    answer = FinalAnswerArgs(
+        kind="direct",
+        sections=AnswerSections(answer=f"{step} Обратитесь к специалисту."),
+        evidence_ids=(source.chunk_id,),
+    )
+    assert check_sections(answer, [source]).sections == {"answer": step}
 
 
 @pytest.mark.asyncio

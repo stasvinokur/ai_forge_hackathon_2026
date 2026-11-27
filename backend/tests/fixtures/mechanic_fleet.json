@@ -1,0 +1,65 @@
+{
+  "vehicles": [
+    {
+      "vehicle_id": "TEST-01",
+      "garage_no": "TEST-A",
+      "make": "Учебный парк",
+      "model": "Учебный грузовик",
+      "vehicle_type": "грузовик",
+      "engine_model": "ЯМЗ-236М2",
+      "fuel": "дизель",
+      "sessions": [
+        {
+          "vehicle_id": "TEST-01",
+          "session_id": "TEST-CHECK-01",
+          "checked_at": "2026-01-06T08:00:00Z",
+          "status": "anomaly",
+          "anomaly_type": "F02",
+          "anomaly_title": "Сигнал давления масла",
+          "anomaly_score": 0.94,
+          "confidence": 0.96,
+          "signal_quality": "good",
+          "description": "Во время учебной проверки сработал индикатор давления масла.",
+          "model_version": "test"
+        }
+      ]
+    },
+    {
+      "vehicle_id": "TEST-02",
+      "garage_no": "TEST-B",
+      "make": "Учебный парк",
+      "model": "Учебный тягач",
+      "vehicle_type": "грузовик",
+      "engine_model": "ЯМЗ-236М2",
+      "fuel": "дизель",
+      "sessions": [
+        {
+          "vehicle_id": "TEST-02",
+          "session_id": "TEST-CHECK-02",
+          "checked_at": "2026-01-07T08:00:00Z",
+          "status": "anomaly",
+          "anomaly_type": "F02",
+          "anomaly_title": "Сигнал давления масла",
+          "anomaly_score": 0.6,
+          "confidence": 0.88,
+          "signal_quality": "good",
+          "description": "На учебном тягаче сработал индикатор давления масла.",
+          "model_version": "test"
+        },
+        {
+          "vehicle_id": "TEST-02",
+          "session_id": "TEST-CHECK-03",
+          "checked_at": "2026-01-08T08:00:00Z",
+          "status": "anomaly",
+          "anomaly_type": "F02",
+          "anomaly_title": "Сигнал давления масла",
+          "anomaly_score": 0.7,
+          "confidence": 0.91,
+          "signal_quality": "good",
+          "description": "При повторной учебной проверке индикатор сработал снова.",
+          "model_version": "test"
+        }
+      ]
+    }
+  ]
+}

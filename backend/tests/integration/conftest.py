@@ -21,11 +21,11 @@ class _IntegrationSettings(Settings):
 
 
 @pytest.fixture(scope="module")
-def settings() -> Settings:
+def settings(vehicles_data_path: Path) -> Settings:
     return _IntegrationSettings(
         mock_ml_url="http://mock-ml",
         mock_toir_url="http://mock-toir",
-        vehicles_path=_MOCKS / "data" / "vehicles.json",
+        vehicles_path=vehicles_data_path,
     )
 
 
@@ -35,7 +35,10 @@ def raw_vehicles(settings: Settings) -> list[dict[str, Any]]:
 
 
 def _load_mock(name: str, data_path: Path) -> FastAPI:
-    spec = spec_from_file_location(name, _MOCKS / name / "app.py")
+    path = _MOCKS / name / "app.py"
+    if not path.is_file():
+        pytest.skip("Заглушки вне Git. Загрузите материалы: make materials")
+    spec = spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = module_from_spec(spec)
     with pytest.MonkeyPatch.context() as patch:

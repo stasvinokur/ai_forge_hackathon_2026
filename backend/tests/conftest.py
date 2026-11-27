@@ -10,6 +10,29 @@ from mechanic.infrastructure.rag.embeddings import EMBEDDING_IDS_FILE, EMBEDDING
 from mechanic.infrastructure.settings import EnvironmentSettings
 
 _MISSING_INDEX = "Индекс руководств не в git: выполните make manuals && make index"
+_MISSING_MATERIALS = "Данные заглушек вне Git. Загрузите материалы: make materials"
+_MOCK_DATA = Path(__file__).resolve().parents[2] / "mocks" / "data"
+
+
+@pytest.fixture(scope="session")
+def vehicles_data_path() -> Path:
+    path = _MOCK_DATA / "vehicles.json"
+    if not path.is_file():
+        pytest.skip(_MISSING_MATERIALS)
+    return path
+
+
+@pytest.fixture(scope="session")
+def fault_types_data_path() -> Path:
+    path = _MOCK_DATA / "fault_types.json"
+    if not path.is_file():
+        pytest.skip(_MISSING_MATERIALS)
+    return path
+
+
+@pytest.fixture(scope="session")
+def synthetic_fleet_path() -> Path:
+    return Path(__file__).with_name("fixtures") / "mechanic_fleet.json"
 
 
 @pytest.fixture(scope="session")

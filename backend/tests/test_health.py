@@ -104,6 +104,7 @@ def test_critical_dependency_missing_at_startup(
 def test_readiness(
     tmp_path: Path,
     synthetic_index_dir: Path,
+    synthetic_fleet_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure: str | None,
     parts_search_enabled: bool,
@@ -150,6 +151,7 @@ def test_readiness(
     monkeypatch.setenv("INDEX_DIR", str(synthetic_index_dir))
     settings = LocalSettings(
         database_path=tmp_path / "ready.sqlite",
+        vehicles_path=synthetic_fleet_path,
         auth_secret=SecretStr(token_urlsafe(32)),
         mechanic_login="ready-test",
         mechanic_password=SecretStr(password),

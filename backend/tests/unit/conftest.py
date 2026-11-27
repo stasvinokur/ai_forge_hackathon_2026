@@ -30,9 +30,8 @@ _INAPPLICABLE = {
 
 
 @pytest.fixture(scope="module")
-def vehicles() -> dict[str, Vehicle]:
-    data_path = Path(__file__).resolve().parents[3] / "mocks" / "data" / "vehicles.json"
-    raw = json.loads(data_path.read_text(encoding="utf-8"))
+def vehicles(vehicles_data_path: Path) -> dict[str, Vehicle]:
+    raw = json.loads(vehicles_data_path.read_text(encoding="utf-8"))
     return {
         vehicle.vehicle_id: vehicle
         for vehicle in TypeAdapter(list[Vehicle]).validate_python(raw["vehicles"])

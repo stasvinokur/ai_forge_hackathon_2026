@@ -25,7 +25,11 @@ import yaml
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from mechanic.application.agent.operation import asks_about_operation, with_source_mode
-from mechanic.application.agent.refusal import OPERATION_NEXT_STEP, REFERRAL, RefusalPolicy
+from mechanic.application.agent.refusal import (
+    OPERATION_NEXT_STEP,
+    REFERRAL,
+    RefusalPolicy,
+)
 from mechanic.application.errors import NotFound
 from mechanic.application.knowledge import KnowledgeSearchPort
 from mechanic.application.records import answer_text
@@ -53,6 +57,10 @@ M1_TOTAL = 10
 M1_REQUIRED = 9
 FORMULATIONS = {"original": "Основная", "paraphrase": "Перефразировка"}
 EvalSet = Literal["golden", "heldout"]
+
+
+class MissingMockMaterials(Exception):
+    """Для оценки нужны данные или сервисы из поставки заглушек."""
 
 
 class ExpectedRef(BaseModel):
@@ -1273,9 +1281,15 @@ async def evaluate_agent(
     settings: Settings,
     dataset: EvalSet,
 ) -> tuple[list[AgentMeasurement], float]:
-    sys.path.insert(0, str(ROOT / "mocks"))
-    ml = import_module("mock_ml.app").app
-    toir = import_module("mock_toir.app").app
+    mocks_dir = ROOT / "mocks"
+    if not all((mocks_dir / name / "app.py").is_file() for name in ("mock_ml", "mock_toir")):
+        raise MissingMockMaterials
+    sys.path.insert(0, str(mocks_dir))
+    try:
+        ml = import_module("mock_ml.app").app
+        toir = import_module("mock_toir.app").app
+    except FileNotFoundError:
+        raise MissingMockMaterials from None
     vehicles = JsonVehicleRepo(settings.vehicles_path)
     manuals = IndexedManualPages(
         settings.index_dir / "chunks.jsonl",
@@ -1569,12 +1583,14 @@ def main() -> int:
     logging.basicConfig(format="%(message)s", level=logging.WARNING)
     logging.getLogger("bm25s").setLevel(logging.WARNING)
     try:
+        settings = Settings() if args.mode == "agent" else EnvironmentSettings()
+        if not settings.vehicles_path.is_file():
+            raise MissingMockMaterials
         if args.mode == "agent":
-            config = Settings()
             measurements, elapsed_ms = asyncio.run(
-                evaluate_agent(read_questions(dataset), config, dataset)
+                evaluate_agent(read_questions(dataset), settings, dataset)
             )
-            write_agent_reports(config, measurements, elapsed_ms, args.phase, dataset)
+            write_agent_reports(settings, measurements, elapsed_ms, args.phase, dataset)
             return (
                 0
                 if all(result.no_referral for result in measurements) and all(
@@ -1584,7 +1600,6 @@ def main() -> int:
                 )
                 else 1
             )
-        settings = EnvironmentSettings()
         questions = read_questions()
         if args.mode == "calibrate":
             dev = asyncio.run(evaluate(questions, settings, full_set=True))
@@ -1617,6 +1632,9 @@ def main() -> int:
             return 0
         results = asyncio.run(evaluate(questions, settings))
         passed = write_reports(questions, results, settings.embed_model)
+    except MissingMockMaterials:
+        print("Ошибка оценки. Загрузите материалы: make materials", file=sys.stderr)
+        return 1
     except EmbeddingError as error:
         print(f"Ошибка оценки. {error}", file=sys.stderr)
         return 1

@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from pydantic import TypeAdapter
 
@@ -24,8 +25,6 @@ from mechanic.infrastructure.config_files import (
     load_urgency,
 )
 
-_ROOT = Path(__file__).resolve().parents[3]
-_MOCK_DATA = _ROOT / "mocks" / "data"
 _NUMBER = re.compile(r"\d+(?:,\s*\d+)?")
 
 
@@ -39,13 +38,17 @@ def _normalize(text: str) -> str:
     return " ".join(text.split())
 
 
-def _vehicles() -> list[Vehicle]:
-    payload = json.loads((_MOCK_DATA / "vehicles.json").read_text(encoding="utf-8"))
+@pytest.fixture
+def fleet(vehicles_data_path: Path) -> list[Vehicle]:
+    payload = json.loads(vehicles_data_path.read_text(encoding="utf-8"))
     return TypeAdapter(list[Vehicle]).validate_python(payload["vehicles"])
 
 
 def test_applicability_matrix_and_config_quotes(
-    manual_page_records: Path, manual_chunks: Path
+    manual_page_records: Path,
+    manual_chunks: Path,
+    fault_types_data_path: Path,
+    fleet: list[Vehicle],
 ) -> None:
     indexed_pages = {
         ManualPage(doc_id=row["doc_id"], page=row["pdf_page"]): _normalize(
@@ -63,11 +66,9 @@ def test_applicability_matrix_and_config_quotes(
         cells = yaml.safe_load(file)
 
     matrix = load_applicability()
-    fault_types = json.loads(
-        (_MOCK_DATA / "fault_types.json").read_text(encoding="utf-8")
-    )
+    fault_types = json.loads(fault_types_data_path.read_text(encoding="utf-8"))
     codes = {item["code"] for item in fault_types}
-    engines = {vehicle.engine_model for vehicle in _vehicles()}
+    engines = {vehicle.engine_model for vehicle in fleet}
     assert len(engines) == 5 and len(codes) == 14
     assert set(cells) == engines
     assert all(set(row) == codes for row in cells.values())
@@ -146,12 +147,11 @@ def test_main_bearing_torque_keeps_both_yamz236_ranges() -> None:
     }
 
 
-def test_triage_and_inapplicable_sessions_use_yaml() -> None:
+def test_triage_and_inapplicable_sessions_use_yaml(fleet: list[Vehicle]) -> None:
     matrix = load_applicability()
     thresholds = load_triage()
-    vehicles = _vehicles()
     assert Counter(
-        assess_triage(vehicle, matrix, thresholds).status for vehicle in vehicles
+        assess_triage(vehicle, matrix, thresholds).status for vehicle in fleet
     ) == {
         TriageStatus.NORMAL: 25,
         TriageStatus.ATTENTION: 14,
@@ -159,7 +159,7 @@ def test_triage_and_inapplicable_sessions_use_yaml() -> None:
     }
 
     rejected = set()
-    for vehicle in vehicles:
+    for vehicle in fleet:
         for session in vehicle.sessions:
             code = session.anomaly_type
             if code is None:

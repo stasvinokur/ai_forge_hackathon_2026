@@ -56,9 +56,8 @@ from mechanic.infrastructure.persistence.auth import SQLiteAuthStore
 from mechanic.infrastructure.persistence.database import Database, append_audit
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
 
-_ROOT = Path(__file__).resolve().parents[2]
 _USER = User(login="mechanic", role=Role.MECHANIC)
-_VEHICLE, _SESSION = "T792HO98", "S-0043"
+_VEHICLE, _SESSION = "TEST-01", "TEST-CHECK-01"
 _SOURCE = Evidence(
     chunk_id="pressure",
     doc_id="yamz236_re",
@@ -176,10 +175,10 @@ class Workshop:
 
 
 @pytest_asyncio.fixture
-async def workshop(tmp_path: Path) -> AsyncIterator[Workshop]:
+async def workshop(tmp_path: Path, synthetic_fleet_path: Path) -> AsyncIterator[Workshop]:
     database = Database(tmp_path / "mechanic.sqlite")
     database.initialize()
-    vehicles = JsonVehicleRepo(_ROOT / "mocks/data/vehicles.json")
+    vehicles = JsonVehicleRepo(synthetic_fleet_path)
     diagnostics, manuals, toir = DiagnosticsStub(vehicles), ManualsStub(), ToirStub()
     matrix, thresholds, urgency = load_applicability(), load_triage(), load_urgency()
     agent = Agent(
@@ -371,7 +370,7 @@ async def test_resume_reads_stale_sending_without_mutating_other_vehicle(
     store = SQLiteMechanicStore(workshop.database)
     draft = store.get_draft(draft_id)
     assert store.start_sending(draft, login=_USER.login)
-    other_vehicle = "H142OX78"
+    other_vehicle = "TEST-02"
     with workshop.database.connect() as conn:
         conn.execute(
             "UPDATE ticket_drafts SET sending_at = ?, "
@@ -578,7 +577,7 @@ async def test_history_and_fleet_reflect_created_ticket_and_repeats(
         item.vehicle.vehicle_id: item.triage
         for item in service.fleet_overview().vehicles
     }
-    assert by_vehicle["O658MX98"].repeat_count == 1
+    assert by_vehicle["TEST-02"].repeat_count == 1
     draft_id = await _draft_id(service)
     created = await service.confirm_ticket(draft_id, 1, user=_USER)
     history, after = service.vehicle_history(_VEHICLE), triage()

@@ -63,7 +63,7 @@ def _contains_designation(text: str, designation: str) -> bool:
     return re.search(pattern, text.translate(DASHES)) is not None
 
 
-def test_parts_kits(manual_chunks: Path) -> None:
+def test_parts_kits(manual_chunks: Path, vehicles_data_path: Path) -> None:
     registry = yaml.safe_load((CONFIG / "parts_kits.yaml").read_text(encoding="utf-8"))
     assert isinstance(registry, dict) and set(registry) == {"kits"}
     kits = registry["kits"]
@@ -143,7 +143,7 @@ def test_parts_kits(manual_chunks: Path) -> None:
 
     assert conditioned == set(CONDITION_EVIDENCE)
 
-    fleet = json.loads((ROOT / "mocks/data/vehicles.json").read_text(encoding="utf-8"))
+    fleet = json.loads(vehicles_data_path.read_text(encoding="utf-8"))
     latest_applicable = set()
     for vehicle in fleet["vehicles"]:
         sessions = vehicle["sessions"]

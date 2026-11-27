@@ -33,10 +33,13 @@ class LocalSettings(Settings):
 
 
 @pytest.fixture
-def config(tmp_path: Path, synthetic_index_dir: Path) -> Settings:
+def config(
+    tmp_path: Path, synthetic_index_dir: Path, synthetic_fleet_path: Path
+) -> Settings:
     return LocalSettings(
         database_path=tmp_path / "var" / "auth.sqlite",
         index_dir=synthetic_index_dir,
+        vehicles_path=synthetic_fleet_path,
         auth_secret=SecretStr(token_urlsafe(32)),
         mechanic_login="test-mechanic",
         mechanic_password=SecretStr(token_urlsafe(32)),
