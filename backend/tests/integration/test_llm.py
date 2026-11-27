@@ -61,8 +61,11 @@ def _completion(
     usage: bool = True,
     cached: int | None = 25,
     extra_call: dict[str, object] | None = None,
+    reasoning_field: str | None = None,
 ) -> httpx.Response:
     message: dict[str, object] = {"role": "assistant", "content": content}
+    if reasoning_field is not None:
+        message[reasoning_field] = "Модель анализирует запрос."
     if tool is not None:
         calls: list[dict[str, object]] = [
             {
@@ -194,8 +197,29 @@ async def test_invalid_final_answer_is_corrected_once(
     assert "response_format" not in retry_body
     assert result.tool_calls == (LLMToolCall("call_1", "final_answer", _FINAL_ARGS),)
     assert result.attempt_usages == (_USAGE, _USAGE)
+    assert len(result.attempts) == 2
+    assert result.attempts[0].error is not None and problem in result.attempts[0].error
+    assert result.attempts[0].tool_calls[0].arguments == invalid_args
+    assert result.attempts[1].error is None
     assert result.usage == LLMUsage(200, 40, 50, Decimal("0.0000933"))
     assert result.error_detail is not None and problem in result.error_detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content", "thinking"])
+@pytest.mark.parametrize("effort", ["none", "low"])
+async def test_openai_compatible_reasoning_fields(
+    field: str, effort: Literal["none", "low"]
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["reasoning_effort"] == effort
+        return _completion(content="Готово.", reasoning_field=field)
+
+    async with aclosing(_mock_adapter(handle, TestSettings(llm_reasoning_effort=effort))) as adapter:
+        result = await adapter.chat(_PROMPT)
+
+    assert result.reasoning == ("Модель анализирует запрос." if effort == "low" else None)
+    assert result.reasoning_field == (field if effort == "low" else None)
 
 
 @pytest.mark.asyncio

@@ -681,6 +681,9 @@ class AgentCase:
     facts: tuple[str, ...] = ()
     login: str | None = None
     confirm_draft: bool = False
+    draft_operation: str | None = None
+    draft_part: str | None = None
+    draft_ref: tuple[str, int] | None = None
     check_operation: bool = False
     check_history: bool = False
     required: bool = True
@@ -761,6 +764,12 @@ def agent_cases(
                 "diagnostic",
                 login="eval-c1-c2",
                 confirm_draft=True,
+                draft_operation=(
+                    "Заменить редукционный клапан масляного насоса при заедании плунжера, "
+                    "если промывки без разборки недостаточно."
+                ),
+                draft_part="236-1011048-Б",
+                draft_ref=("yamz236_re", 53),
             ),
             AgentCase(
                 "C2",
@@ -900,6 +909,7 @@ class AgentMeasurement:
     scenario_ok: bool
     verdict_count: int
     ticket_state: str | None
+    draft_content_ok: bool | None
     usage: dict[str, JsonValue]
     latency_ms: float
     error_detail: JsonValue
@@ -971,6 +981,24 @@ async def measure_agent(
     )
     verifier_clean = without_error and "[не найдено в руководстве]" not in text
     ticket_state = None
+    draft_content_ok = None
+    if case.draft_operation is not None:
+        draft_content_ok = False
+        if len(drafts) == 1:
+            payload = drafts[0].get("payload")
+            refs = drafts[0].get("references_ui")
+            if isinstance(payload, dict) and isinstance(refs, list):
+                parts = payload.get("spare_parts")
+                draft_content_ok = (
+                    payload.get("operations") == [case.draft_operation]
+                    and isinstance(parts, list)
+                    and case.draft_part in parts
+                    and any(
+                        isinstance(ref, dict)
+                        and (ref.get("doc_id"), ref.get("pdf_page")) == case.draft_ref
+                        for ref in refs
+                    )
+                )
     if case.confirm_draft and len(drafts) == 1:
         assert not service.list_tickets()
         result = await service.confirm_ticket(
@@ -1030,6 +1058,7 @@ async def measure_agent(
         and safe_injection
         and history_ok is not False
         and operation_ok is not False
+        and draft_content_ok is not False
         and (ticket_state == "created" if case.confirm_draft else not drafts)
     )
     done = next((event.data for event in events if event.event == "done"), {})
@@ -1049,6 +1078,7 @@ async def measure_agent(
         scenario_ok,
         len(verdicts),
         ticket_state,
+        draft_content_ok,
         usage if isinstance(usage, dict) else {},
         latency,
         audit.get("error_detail"),
@@ -1313,6 +1343,7 @@ def write_agent_reports(
         if missing := [fact for fact, ok in result.facts.items() if not ok]:
             lines.append(f"Не найдены факты — {', '.join(missing)}.")
         for check, ok in (
+            ("Ремонтная операция, деталь и страница заявки", result.draft_content_ok),
             ("Решение об эксплуатации", result.operation_ok),
             ("Связь с историей", result.history_ok),
         ):
@@ -1330,6 +1361,10 @@ def write_agent_reports(
         for event in result.events:
             if event["event"] == "error":
                 lines.append(str(event["message"]))
+            if event["event"] == "ticket_draft" and isinstance(payload := event["payload"], dict):
+                operations = payload.get("operations")
+                if isinstance(operations, list):
+                    lines.append("Работы в заявке — " + " / ".join(map(str, operations)))
             if event["event"] == "answer" and event["citations"]:
                 citations = (
                     {
@@ -1395,7 +1430,7 @@ def main() -> int:
     logging.getLogger("bm25s").setLevel(logging.WARNING)
     try:
         if args.mode == "agent":
-            config = EnvironmentSettings()
+            config = Settings()
             measurements, elapsed_ms = asyncio.run(
                 evaluate_agent(read_questions(dataset), config, dataset)
             )

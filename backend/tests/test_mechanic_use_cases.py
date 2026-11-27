@@ -60,7 +60,7 @@ _SOURCE = Evidence(
     designation="236-3902150-Б РЭ",
     pdf_pages=(19,),
     engines=("ЯМЗ-236М2",),
-    text="Проверьте давление масла на прогретом двигателе.",
+    text="Проверьте давление масла на прогретом двигателе. Промойте масляный фильтр.",
 )
 
 
@@ -135,7 +135,7 @@ class DraftLLM:
                 _call(
                     "draft_ticket",
                     conclusion="Низкое давление масла.",
-                    operations=["Измерить давление масла."],
+                    operations=["Промыть масляный фильтр."],
                     evidence_ids=[_SOURCE.chunk_id],
                 ),
             ),
@@ -227,23 +227,26 @@ async def _draft_id(service: MechanicService) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reason", ["unrelated_source", "unsupported_work", "release_prohibition"]
+    "reason", ["unrelated_source", "unsupported_work", "release_prohibition", "inspection_work"]
 )
 async def test_saved_draft_is_rechecked_before_sending(
     workshop: Workshop,
     reason: str,
 ) -> None:
     source = _SOURCE
-    operations = ("Проверить давление масла.",)
+    operations = ("Промыть масляный фильтр.",)
     conclusion = "Проверка выявила отклонение F02."
     if reason == "unrelated_source":
         source = _SOURCE.model_copy(
             update={"text": "Проверьте тепловой зазор клапанов."}
         )
-        message = "нет инструкции по найденной неисправности"
+        message = "не найдены ремонтные операции"
     elif reason == "unsupported_work":
         operations += ("Заменить масляный насос.",)
         message = "нет подтверждения для работы «Заменить масляный насос.»."
+    elif reason == "inspection_work":
+        operations = ("Проверить давление масла.",)
+        message = "Заявка — на ремонтные работы"
     else:
         conclusion += " Выпуск запрещён."
         message = "Для ограничения выпуска нужно правило"
@@ -545,7 +548,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         SQLiteAuthStore(database).append(_USER.login, "login", {})
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (10,)
         tables = {
             name
             for (name,) in conn.execute(
@@ -562,6 +565,8 @@ def test_upgrade_from_auth_v2_preserves_audit(
         "tickets",
         "fleet_prices",
         "question_quota",
+        "agent_turn_traces",
+        "admin_signal_resolutions",
     }
     (audit,) = SQLiteMechanicStore(database).list_audit(limit=1)
     assert (audit.login, audit.event, audit.details) == (_USER.login, "login", {})

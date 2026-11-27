@@ -84,8 +84,8 @@ const directAnswer: AgentAnswer = {
   citations: [citation],
   refusal_reason: null,
 }
-const missingInstruction = 'В руководстве на этот двигатель нет инструкции по найденной неисправности. ' +
-  'Заявка недоступна. Рекомендуем дефектовку узла по симптомам.'
+const missingInstruction = 'Заявка недоступна: в руководстве на этот двигатель не найдены ремонтные операции по коду. ' +
+  'Выполните проверки по руководству и после осмотра уточните дефект и объём ремонта.'
 
 const emptyState: SessionState = {
   verdict: null, injection_detected: false, inspection_confirmed: false,
@@ -105,6 +105,11 @@ function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO
   const chat = overrides.chat ?? chatEvents()
   const confirmInspection = overrides.confirmInspection ?? vi.fn().mockResolvedValue({ inspection_confirmed: true })
   const api: MechanicApi = {
+    listAdminRequests: vi.fn(),
+    getAdminRequest: vi.fn(),
+    listAdminSignals: vi.fn(),
+    resolveAdminSignal: vi.fn(),
+    getAdminSummary: vi.fn(),
     getSession: vi.fn().mockResolvedValue({ login: 'mechanic', role: 'mechanic', consentGranted: true }),
     login: vi.fn(),
     acceptConsent: vi.fn(),
@@ -1237,7 +1242,7 @@ const draft: TicketDraft = {
     anomaly_type: 'F02',
     conclusion: 'Выявлено низкое давление масла.',
     urgency: 'high',
-    operations: ['Проверьте давление.', 'Осмотрите фильтр.'],
+    operations: ['Заменить редукционный клапан масляного насоса при заедании плунжера, если промывки без разборки недостаточно.'],
     spare_parts: [filter.designation],
     references: [{ manual: citation.designation, pdf_page: citation.pdf_page }, { manual: partReference.manual, pdf_page: partReference.pdf_page }],
   },
@@ -1361,6 +1366,8 @@ test('показывает черновик в чате и открывает у
     expect(within(card).getByText(text)).toBeTruthy()
   }
   expect(within(card).getByText(/Низкое давление масла может повредить двигатель/)).toBeTruthy()
+  expect(within(card).getByRole('heading', { name: 'Заявка на ремонт' })).toBeTruthy()
+  expect(within(card).getByRole('heading', { name: 'Ремонтные работы' })).toBeTruthy()
   expect(Array.from(card.querySelectorAll('ol li'), (item) => item.textContent)).toEqual(draft.payload.operations)
 
   fireEvent.click(within(card).getByRole('button', { name: citationLabel }))

@@ -105,7 +105,7 @@ def test_parts_kits(manual_chunks: Path) -> None:
         for part in parts:
             assert isinstance(part, dict) and PART_FIELDS <= set(
                 part
-            ) <= PART_FIELDS | {"category", "condition", "preselect"}
+            ) <= PART_FIELDS | {"category", "condition", "preselect", "repair"}
             for field in ("designation", "name", "doc_id", "chunk_id"):
                 assert isinstance(part[field], str) and part[field].strip(), part
             assert type(part["qty"]) is int and part["qty"] > 0, part
@@ -178,6 +178,14 @@ def test_all_kit_parts_have_applicable_evidence_in_the_page_index(
             assert supported_spare_parts((part.designation,), cited, kit=parts) == (
                 part.designation,
             )
+            if repair := part.repair:
+                (source,) = (
+                    chunk
+                    for chunk in pages.read_page(repair.doc_id, repair.pdf_page, engine)
+                    if chunk.chunk_id == repair.chunk_id
+                )
+                assert source.pdf_pages == (repair.pdf_page,)
+                assert " ".join(repair.quote.split()) in " ".join(source.text.split())
             if not has_part_number_shape(part.designation):
                 assert not supported_spare_parts((part.designation,), cited)
                 assert not supported_spare_parts(

@@ -7,6 +7,7 @@ import { App } from './App'
 
 const mechanic = { login: 'mechanic', role: 'mechanic', consentGranted: true } as const
 const chief = { login: 'chief', role: 'chief', consentGranted: true } as const
+const admin = { login: 'admin', role: 'admin', consentGranted: true } as const
 
 function openPage(path: string, user: SessionUser | null, overrides: Partial<MechanicApi> = {}) {
   window.history.replaceState(null, '', path)
@@ -15,6 +16,11 @@ function openPage(path: string, user: SessionUser | null, overrides: Partial<Mec
     login: vi.fn().mockResolvedValue(mechanic),
     acceptConsent: vi.fn().mockResolvedValue(mechanic),
     logout: vi.fn().mockResolvedValue(undefined),
+    listAdminRequests: vi.fn().mockResolvedValue([]),
+    getAdminRequest: vi.fn(),
+    listAdminSignals: vi.fn().mockResolvedValue([]),
+    resolveAdminSignal: vi.fn(),
+    getAdminSummary: vi.fn(),
     listVehicles: vi.fn().mockResolvedValue([]),
     getVehicle: vi.fn(),
     getSessionState: vi.fn(),
@@ -50,6 +56,13 @@ test.each([
   ['/fleet/O263CH47', mechanic, '/mechanic', 'Рабочее место механика'],
   ['/fleet/audit', mechanic, '/mechanic', 'Рабочее место механика'],
   ['/fleet/costs', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/admin', mechanic, '/mechanic', 'Рабочее место механика'],
+  ['/admin/requests/17', chief, '/fleet', 'Парк техники'],
+  ['/admin/summary', null, '/login', 'Вход в систему'],
+  ['/admin', { ...admin, consentGranted: false }, '/consent', 'Согласие на обработку персональных данных'],
+  ['/login', admin, '/admin', 'Администрирование'],
+  ['/mechanic/T792HO98', admin, '/admin', 'Администрирование'],
+  ['/fleet', admin, '/admin', 'Администрирование'],
   ['/mechanic', chief, '/fleet', 'Парк техники'],
   ['/', chief, '/fleet', 'Парк техники'],
   ['/consent', mechanic, '/mechanic', 'Рабочее место механика'],
@@ -61,6 +74,11 @@ test.each([
 
   expect(await screen.findByRole('heading', { name: title })).toBeTruthy()
   expect(window.location.pathname).toBe(destination)
+  if (user?.role !== 'admin') {
+    expect(api.listAdminSignals).not.toHaveBeenCalled()
+    expect(api.getAdminRequest).not.toHaveBeenCalled()
+    expect(api.getAdminSummary).not.toHaveBeenCalled()
+  }
   if (user?.role === 'mechanic') {
     expect(api.getFleet).not.toHaveBeenCalled()
     expect(api.getCosts).not.toHaveBeenCalled()

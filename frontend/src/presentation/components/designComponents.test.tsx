@@ -25,7 +25,7 @@ test('Plate показывает исходный идентификатор, д
 test('StatusPill показывает статус текстом и анимирует скрытую от скринридера точку по запросу', () => {
   const { container, rerender } = render(<StatusPill tone="danger" pulse>Отклонение</StatusPill>)
 
-  expect(screen.getByText('Отклонение')).toBeTruthy()
+  expect(screen.getByText('Отклонение').classList.contains('wrap-break-word')).toBe(true)
   expect(container.querySelector('[aria-hidden="true"]')?.classList.contains('animate-pulse')).toBe(true)
 
   rerender(<StatusPill tone="ok">Норма</StatusPill>)

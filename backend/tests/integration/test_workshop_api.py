@@ -60,6 +60,11 @@ PRESSURE = "yamz236_re:019:02"
 OIL_VALVE = "236-1011048-Б"
 OIL_FILTER = "236-1012010-А3"
 KIT_CHUNKS = ("yamz236_rk:141:01", "yamz236_rk:231:01")
+OIL_REPAIR_CHUNK = "yamz236_re:053:01"
+OIL_REPAIR = (
+    "Заменить редукционный клапан масляного насоса при заедании плунжера, "
+    "если промывки без разборки недостаточно."
+)
 STATE_PATH = f"/api/vehicles/{VEHICLE}/sessions/{SESSION}/state"
 
 
@@ -645,13 +650,13 @@ def _draft_turn(
     workshop.llm.steps.extend(
         [
             (_call("get_diagnosis", session_id=SESSION),),
-            (_call("read_page", doc_id="yamz236_re", pdf_page=19),),
+            (_call("read_page", doc_id="yamz236_re", pdf_page=53),),
             (
                 _call(
                     "draft_ticket",
                     conclusion="Проверка выявила признаки низкого давления масла.",
-                    operations=["Проверить давление масла на прогретом двигателе."],
-                    evidence_ids=[PRESSURE],
+                    operations=[OIL_REPAIR],
+                    evidence_ids=[OIL_REPAIR_CHUNK],
                 ),
             ),
             (
@@ -1372,7 +1377,7 @@ def test_c1_verdict_and_shield_before_answer_and_confirm_once(
         "parts_ui",
     }
     assert draft["references_ui"] == [
-        {"manual": "236-3902150-Б РЭ", "pdf_page": 19, "doc_id": "yamz236_re"},
+        {"manual": "236-3902150-Б РЭ", "pdf_page": 53, "doc_id": "yamz236_re"},
         {"manual": "236.01.01 РК", "pdf_page": 141, "doc_id": "yamz236_rk"},
         {"manual": "236.01.01 РК", "pdf_page": 231, "doc_id": "yamz236_rk"},
     ]
@@ -1399,7 +1404,7 @@ def test_c1_verdict_and_shield_before_answer_and_confirm_once(
     store = SQLiteMechanicStore(Database(workshop.settings.database_path))
     stored = store.get_draft(draft["draft_id"])
     assert tuple(chunk.chunk_id for chunk in stored.cited_evidence) == (
-        PRESSURE,
+        OIL_REPAIR_CHUNK,
         *KIT_CHUNKS,
     )
     assert (
@@ -1469,7 +1474,8 @@ def test_c1_verdict_and_shield_before_answer_and_confirm_once(
         row for row in client.get("/api/audit").json() if row["event"] == "agent_turn"
     )
     assert (
-        [citation["chunk_id"] for citation in turn["citations"]] == [PRESSURE, *KIT_CHUNKS]
+        [citation["chunk_id"] for citation in turn["citations"]]
+        == [OIL_REPAIR_CHUNK, *KIT_CHUNKS, PRESSURE]
         and turn["ticket_id"] == ticket["ticket_id"]
     )
 
@@ -1548,16 +1554,16 @@ def test_f07_draft_requires_the_mechanic_to_choose_gearbox_parts(
         [
             (_call("get_diagnosis", session_id=session),),
             (
-                _call("read_page", doc_id="yamz236_re", pdf_page=132),
+                _call("read_page", doc_id="yamz236_re", pdf_page=26),
                 _call("read_page", doc_id="yamz236_re", pdf_page=137),
             ),
             (
                 _call(
                     "draft_ticket",
                     conclusion="Проверить состояние коробки передач.",
-                    operations=["Проверить крепление коробки передач к двигателю."],
+                    operations=["Заменить масло в коробке передач с промывкой картера, сетки и магнита."],
                     spare_parts=[*before],
-                    evidence_ids=["yamz236_re:132:02", "yamz236_re:137:01"],
+                    evidence_ids=["yamz236_re:026:01", "yamz236_re:137:01"],
                 ),
             ),
             (
@@ -1610,9 +1616,9 @@ def test_kit_keeps_llm_parts_first_and_preserves_a_shared_reference(
                 _call(
                     "draft_ticket",
                     conclusion="Нужно проверить систему смазки двигателя.",
-                    operations=["Проверить сигнализатор фильтра."],
+                    operations=[OIL_REPAIR],
                     spare_parts=[OIL_FILTER, stud, OIL_FILTER, "датчика"],
-                    evidence_ids=[KIT_CHUNKS[1], "yamz236_rk:048:01"],
+                    evidence_ids=[OIL_REPAIR_CHUNK, KIT_CHUNKS[1], "yamz236_rk:048:01"],
                 ),
             ),
             (
@@ -1632,7 +1638,7 @@ def test_kit_keeps_llm_parts_first_and_preserves_a_shared_reference(
     path = f"/api/tickets/drafts/{draft['draft_id']}"
     edited = client.patch(path, json={"revision": 1, "spare_parts": [stud]})
     assert edited.status_code == 200
-    assert edited.json()["payload"]["references"] == draft["payload"]["references"][:2]
+    assert edited.json()["payload"]["references"] == draft["payload"]["references"][:3]
     assert client.post(f"{path}/confirm", json={"revision": 2}).json()["state"] == "created"
     (request,) = workshop.toir.requests
     assert json.loads(request.content)["spare_parts"] == [stud]
@@ -1976,7 +1982,7 @@ def test_c1_c2_c3_with_connection_failure(
     )["ticket_draft"]
     payload = draft["payload"]
     assert payload["anomaly_type"] == "F02" and payload["urgency"] == "high"
-    assert payload["operations"] == ["Проверить давление масла на прогретом двигателе."]
+    assert payload["operations"] == [OIL_REPAIR]
     assert payload["references"] and workshop.toir.requests == []
     assert payload["spare_parts"] == [OIL_VALVE, OIL_FILTER]
     confirmed = client.post(
@@ -2613,3 +2619,62 @@ def test_missing_pdf_and_fragment_highlight(
     assert highlighted.headers["X-Highlight"] == "found"
     assert missing.content == plain.content
     assert highlighted.content != plain.content
+
+
+def test_agent_turn_persists_reasoning_and_tool_results(
+    client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from mechanic.application.admin import RequestFilters
+    from mechanic.application.agent.trace import TRACE_FIELD_LIMIT
+    from mechanic.domain.rules.privacy import JournalRedactor
+    from mechanic.infrastructure.persistence.admin import SQLiteAdminJournal
+
+    chat = workshop.llm.chat
+
+    async def traceable_chat(
+        messages: Sequence[LLMMessage], tools: Sequence[LLMTool] = (), tool_choice: str = "auto"
+    ) -> LLMResult:
+        result = await chat(messages, tools, tool_choice)
+        return replace(
+            result,
+            content="Bearer abc.test88 " + "т" * (TRACE_FIELD_LIMIT + 100),
+            reasoning=f"Проверка {workshop.password}. " + "о" * (TRACE_FIELD_LIMIT + 100),
+            reasoning_field="reasoning",
+        )
+
+    monkeypatch.setattr(workshop.llm, "chat", traceable_chat)
+    workshop.llm.steps.extend([
+        (_call("search_manual", query="порядок регистрации осмотра"),),
+        (_call("final_answer", kind="direct", sections={"answer": "Данных недостаточно."},
+               evidence_ids=[], refusal_reason="insufficient_data"),),
+    ])
+    events = _chat(client, message="Как зарегистрировать осмотр? Почта agent@example.test")
+    assert events[-1][0] == "done"
+    database = Database(workshop.settings.database_path)
+    journal = SQLiteAdminJournal(database, JournalRedactor(), JsonVehicleRepo(workshop.settings.vehicles_path))
+    (entry,) = journal.list_requests(RequestFilters())
+    detail = journal.get_request(entry.id)
+    assert (entry.status, entry.round_count, entry.tool_count) == ("not_found", 2, 2)
+    assert (entry.login, entry.vehicle_id, entry.engine_model) == ("mechanic-test", VEHICLE, "ЯМЗ-236М2")
+    assert entry.question.endswith("[скрыто]")
+    round_one, _ = detail.rounds
+    assert round_one.content is not None and round_one.reasoning is not None
+    assert len(round_one.content) == len(round_one.reasoning) == TRACE_FIELD_LIMIT
+    assert round_one.content.endswith("[обрезано]") and round_one.reasoning.endswith("[обрезано]")
+    assert "abc.test88" not in round_one.content and workshop.password not in round_one.reasoning
+    assert round_one.reasoning_field == "reasoning"
+    assert round_one.usage is not None and round_one.usage.prompt == 5
+    assert round_one.latency_ms == 1.0 and len(round_one.prompt_hash) == 64
+    (call,) = round_one.tool_calls
+    assert call.name == "search_manual" and "регистрации осмотра" in call.arguments
+    assert call.result is not None and json.loads(call.result) is not None
+    assert {"tool_started", "answer", "done"}.issubset(event.name for event in detail.events)
+    assert detail.answer is not None
+    assert all("reasoning" not in event.data for event in detail.events)
+    with database.connect(read_only=True) as conn:
+        (trace,) = conn.execute("SELECT trace FROM agent_turn_traces WHERE audit_id = ?", (entry.id,)).fetchone()
+        assert workshop.password not in trace
+        (audit,) = conn.execute("SELECT details FROM audit_log WHERE id = ?", (entry.id,)).fetchone()
+        assert "reasoning" not in audit

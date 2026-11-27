@@ -23,10 +23,12 @@ from mechanic.application.ports import (
 from mechanic.application.records import PartsOffer
 from mechanic.domain.models import Diagnosis, Evidence, Role, User
 from mechanic.domain.norms import Norm
+from mechanic.domain.rules.ticket_policy import TicketPolicyError
 from mechanic.infrastructure.config_files import (
     load_applicability,
     load_fault_terms,
     load_norms,
+    load_parts_kits,
     load_procedure_actions,
     load_triage,
     load_urgency,
@@ -38,6 +40,13 @@ from mechanic.infrastructure.manual_pages import IndexedManualPages
 ROOT = Path(__file__).resolve().parents[2]
 MECHANIC = User(login="mechanic", role=Role.MECHANIC)
 PRESSURE = "yamz236_re:019:02"
+REPAIR = "yamz236_re:053:01"
+REPAIR_WORK = (
+    "Заменить редукционный клапан масляного насоса при заедании плунжера, "
+    "если промывки без разборки недостаточно."
+)
+REPAIR_CONCLUSION = "По проверке выявлено отклонение F02. Требуются ремонтные работы по руководству."
+OIL_KIT = ["236-1011048-Б", "236-1012010-А3"]
 CYLINDER_HEAD = "236-1003014-И3"
 CYLINDER_HEAD_CHUNK = "yamz236_rk:072:01"
 
@@ -149,6 +158,7 @@ def _make_agent(
     policy: RefusalPolicy | None = None,
     norms: tuple[Norm, ...] | None = None,
     parts: PartsSearchPort | None = None,
+    with_kits: bool = False,
 ) -> Agent:
     return Agent(
         vehicles=repo,
@@ -164,6 +174,7 @@ def _make_agent(
         thresholds=load_triage(),
         urgency_rules=load_urgency(),
         norms=load_norms() if norms is None else norms,
+        parts_kits=load_parts_kits() if with_kits else None,
         refusal_policy=policy,
         parts_search=parts,
     )
@@ -179,8 +190,8 @@ def _draft(*spare_parts: str) -> tuple[LLMToolCall, ...]:
     return _call(
         "draft_ticket",
         conclusion="Проверка выявила признаки низкого давления масла.",
-        operations=["Проверить давление масла на прогретом двигателе."],
-        evidence_ids=[PRESSURE],
+        operations=[REPAIR_WORK],
+        evidence_ids=[REPAIR],
         spare_parts=list(spare_parts),
     )
 
@@ -408,7 +419,7 @@ async def test_parts_shield_keeps_offers_out_of_draft(
         _draft(CYLINDER_HEAD, "https://example.test/other-part"),
         _diagnostic_final(),
     )
-    agent = _make_agent(repo, pages, llm, search=search, parts=FixtureParts())
+    agent = _make_agent(repo, pages, llm, search=search, parts=FixtureParts(), with_kits=True)
 
     offers_only = await _run(agent, f"Где купить головку цилиндров {CYLINDER_HEAD}?")
     assert not any(event.event == "ticket_draft" for event in offers_only)
@@ -436,9 +447,9 @@ async def test_parts_shield_keeps_offers_out_of_draft(
     assert search_results and all(result == {"count": 1} for result in search_results)
     payload = _data(with_draft, "ticket_draft")["payload"]
     assert isinstance(payload, dict)
-    assert payload["spare_parts"] == []
-    assert payload["conclusion"] == "Проверка выявила признаки низкого давления масла."
-    assert payload["operations"] == ["Проверить давление масла на прогретом двигателе."]
+    assert payload["spare_parts"] == OIL_KIT
+    assert payload["conclusion"] == REPAIR_CONCLUSION
+    assert payload["operations"] == [REPAIR_WORK]
 
 
 @pytest.mark.asyncio
@@ -482,7 +493,7 @@ async def test_c1_verdict_shield_explanation_and_requested_draft(
         _diagnostic_final(),
     )
     search = FixtureSearch(*pages.read_page("yamz236_re", 19, "ЯМЗ-236М2"))
-    agent = _make_agent(repo, pages, llm, search=search)
+    agent = _make_agent(repo, pages, llm, search=search, with_kits=True)
     stream = agent.run_turn(
         user=MECHANIC,
         vehicle_id="T792HO98",
@@ -516,10 +527,14 @@ async def test_c1_verdict_shield_explanation_and_requested_draft(
         "session_id": "S-0043",
         "anomaly_type": "F02",
         "urgency": "high",
-        "conclusion": "Проверка выявила признаки низкого давления масла.",
-        "operations": ["Проверить давление масла на прогретом двигателе."],
-        "spare_parts": [],
-        "references": [{"manual": "236-3902150-Б РЭ", "pdf_page": 19}],
+        "conclusion": REPAIR_CONCLUSION,
+        "operations": [REPAIR_WORK],
+        "spare_parts": OIL_KIT,
+        "references": [
+            {"manual": "236-3902150-Б РЭ", "pdf_page": 53},
+            {"manual": "236.01.01 РК", "pdf_page": 141},
+            {"manual": "236.01.01 РК", "pdf_page": 231},
+        ],
     }
     answer = _data(events, "answer")
     assert answer["kind"] == "diagnostic"
@@ -1498,10 +1513,10 @@ async def test_missing_instruction_blocks_draft_and_preserves_check_result(
     sections = answer["sections"]
     assert isinstance(sections, dict)
     assert sections["observations"]
-    assert "В руководстве на этот двигатель нет инструкции по найденной неисправности" in str(
+    assert "не найдены ремонтные операции по коду" in str(
         sections["limitations"]
     )
-    assert "Рекомендуем дефектовку узла по симптомам." in str(sections["limitations"])
+    assert "после осмотра уточните дефект и объём ремонта" in str(sections["limitations"])
     assert "отклонение F05 на двигателе ЯМЗ-236М2." in str(sections["limitations"])
 
 
@@ -1547,7 +1562,7 @@ async def test_f10_compressor_location_cannot_support_a_draft(
     assert all(event.event not in {"ticket_draft", "error"} for event in events)
     answer = _data(events, "answer")
     assert answer["status"] == "not_found"
-    assert "нет инструкции по найденной неисправности" in str(answer["sections"])
+    assert "не найдены ремонтные операции по коду" in str(answer["sections"])
 
 
 @pytest.mark.asyncio
@@ -1720,7 +1735,7 @@ async def test_preliminary_requires_inspection(
     )
     ml = FixtureML(repo, confidence=0.55)
     events = await _run(
-        _make_agent(repo, pages, llm, ml=ml),
+        _make_agent(repo, pages, llm, ml=ml, with_kits=True),
         "Подготовь заявку.",
         inspection_confirmed=confirmed,
     )
@@ -1771,40 +1786,88 @@ async def test_draft_requires_prescriptions_for_both_works(
             "text": "Промойте корпус масляного фильтра.",
         }
     )
+    replacement = wash.model_copy(
+        update={
+            "chunk_id": "replacement",
+            "pdf_pages": (21,),
+            "text": "Замените масляный фильтр.",
+        }
+    )
     works: list[JsonValue] = [
-        "Проверить давление масла на прогретом двигателе.",
         "Промыть корпус масляного фильтра.",
+        "Заменить масляный фильтр.",
     ]
     llm = ScriptedLLM(
         _call("get_diagnosis", session_id="S-0043"),
-        _call(
-            "draft_ticket",
-            conclusion="Нужна дефектовка.",
-            operations=works,
-            evidence_ids=[PRESSURE],
-        ),
         _call("search_manual", query="Промывка корпуса масляного фильтра"),
         _call(
             "draft_ticket",
             conclusion="Нужна дефектовка.",
             operations=works,
-            evidence_ids=[PRESSURE, wash.chunk_id],
+            evidence_ids=[wash.chunk_id],
+        ),
+        _call(
+            "draft_ticket",
+            conclusion="Нужна дефектовка.",
+            operations=works,
+            evidence_ids=[wash.chunk_id, replacement.chunk_id],
         ),
         _diagnostic_final(),
     )
     events = await _run(
-        _make_agent(repo, pages, llm, search=FixtureSearch(wash)), "Подготовь заявку."
+        _make_agent(repo, pages, llm, search=FixtureSearch(wash, replacement)),
+        "Подготовь заявку.",
     )
-    assert any(
-        "нет подтверждения для работы «Промыть" in message
-        for message in llm.tool_messages()
-    )
+    assert any("нет подтверждения для работы «Заменить" in msg for msg in llm.tool_messages())
     (draft,) = [event for event in events if event.event == "ticket_draft"]
     payload = draft.data["payload"]
     assert isinstance(payload, dict) and payload["operations"] == works
     references = payload["references"]
     assert isinstance(references, list)
-    assert [ref["pdf_page"] for ref in references if isinstance(ref, dict)] == [19, 20]
+    assert [ref["pdf_page"] for ref in references if isinstance(ref, dict)] == [20, 21]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "work",
+    [
+        "Проверить давление масла на прогретом двигателе.",
+        "Осмотр масляного фильтра.",
+        "Заменить масляный фильтр, затем проверить давление масла.",
+    ],
+)
+async def test_draft_rejects_inspection_work_and_preserves_checks(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, work: str
+) -> None:
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call(
+            "draft_ticket",
+            conclusion="Требуется осмотр узла.",
+            operations=[work],
+            evidence_ids=[PRESSURE],
+        ),
+        _diagnostic_final(),
+    )
+    events = await _run(_make_agent(repo, pages, llm), "Подготовь заявку.")
+    assert any("Проверку и осмотр оставьте механику" in msg for msg in llm.tool_messages())
+    assert not any(event.event == "ticket_draft" for event in events)
+    sections = _data(events, "answer")["sections"]
+    assert "не найдены ремонтные операции" in str(sections)
+    assert "400–700 кПа" in str(sections)
+
+
+def test_kit_replacement_requires_the_prescription_page(
+    repo: JsonVehicleRepo, pages: IndexedManualPages
+) -> None:
+    engine = "ЯМЗ-236М2"
+    part_pages = (
+        *pages.read_page("yamz236_rk", 141, engine),
+        *pages.read_page("yamz236_rk", 231, engine),
+    )
+    agent = _make_agent(repo, pages, TemplateLLM(), with_kits=True)
+    with pytest.raises(TicketPolicyError, match="не найдены ремонтные операции"):
+        agent.validate_ticket_text(engine, "F02", REPAIR_CONCLUSION, (REPAIR_WORK,), part_pages)
 
 
 @pytest.mark.asyncio
@@ -1817,15 +1880,15 @@ async def test_draft_drops_an_unsupported_release_prohibition(
         _call(
             "draft_ticket",
             conclusion="Давление масла требует проверки. Не выпускать машину в рейс.",
-            operations=["Проверить давление масла на прогретом двигателе."],
-            evidence_ids=[PRESSURE],
+            operations=[REPAIR_WORK],
+            evidence_ids=[REPAIR],
         ),
         _diagnostic_final(),
     )
-    events = await _run(_make_agent(repo, pages, llm), "Подготовь заявку.")
+    events = await _run(_make_agent(repo, pages, llm, with_kits=True), "Подготовь заявку.")
     payload = _data(events, "ticket_draft")["payload"]
     assert isinstance(payload, dict)
-    assert payload["conclusion"] == "Давление масла требует проверки."
+    assert payload["conclusion"] == REPAIR_CONCLUSION
 
 
 @pytest.mark.asyncio
