@@ -52,6 +52,10 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
     if (response.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/me' && !options?.signal?.aborted) {
       onUnauthorized?.()
     }
+    if (response.status === 403 && path.startsWith('/api/admin/')) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new ApiError(403)
+    }
     if (!response.ok) throw await readError(response)
     return response
   }

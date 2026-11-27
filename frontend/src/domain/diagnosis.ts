@@ -8,6 +8,7 @@ const engineMismatch = 'Код не соответствует конструк�
 export const preliminaryConfidenceThreshold = 0.6
 
 export interface SessionState {
+  obsolete_draft_id?: string | null
   verdict: Verdict | null
   injection_detected: boolean
   inspection_confirmed: boolean

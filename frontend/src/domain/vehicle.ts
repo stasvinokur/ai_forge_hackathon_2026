@@ -80,6 +80,7 @@ export interface ResumeTicket {
   session_id: string
   anomaly_type: string
   state: TicketState
+  created_by: string
   created_at: string
 }
 
@@ -87,6 +88,7 @@ export interface VehicleResume {
   exchanges: ResumeExchange[]
   open_drafts: ResumeTicket[]
   tickets: ResumeTicket[]
+  pending_reconciliation?: ResumeTicket[]
 }
 
 export const triagePresentation: Record<Triage, { label: string; dot: string }> = {

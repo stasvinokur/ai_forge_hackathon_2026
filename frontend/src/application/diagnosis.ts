@@ -9,6 +9,7 @@ import type { MechanicApi } from './ports'
 
 export const diagnosisMessage = 'Получить результат диагностики'
 export const ticketMessage = 'Создать заявку'
+export const rebuildTicketMessage = 'Сформировать заявку на ремонт'
 
 const toolMessages: Readonly<Record<string, string>> = {
   get_diagnosis: 'Получаю результат проверки',
@@ -195,7 +196,9 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
     diagnose: () => chat(diagnosisMessage, 'diagnosis'),
     ask: (message: string) => chat(message, 'question'),
     requestDraft() {
-      if (state?.verdict && state.ticket_allowed && !stateError) return chat(ticketMessage, 'draft')
+      if (state?.ticket_allowed && (state.verdict || state.obsolete_draft_id) && !stateError) {
+        return chat(state.obsolete_draft_id ? rebuildTicketMessage : ticketMessage, 'draft')
+      }
     },
     confirmInspection() {
       if (stateError || !canConfirmInspection(state)) return

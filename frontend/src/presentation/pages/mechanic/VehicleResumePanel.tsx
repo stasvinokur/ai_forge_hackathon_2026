@@ -43,6 +43,10 @@ function TicketList({ title, entries }: { title: string; entries: ResumeTicket[]
                 <StatusPill tone={tone}>{label}</StatusPill>
               </div>
               <p className="text-xs text-muted"><CheckLabel session={entry.session_id} code={entry.anomaly_type} /></p>
+              <p className="text-xs text-muted">
+                <time dateTime={entry.created_at}>{dateTime.format(new Date(entry.created_at))}</time>
+                {entry.created_by && <> · {entry.created_by}</>}
+              </p>
             </li>
           )
         })}
@@ -52,10 +56,13 @@ function TicketList({ title, entries }: { title: string; entries: ResumeTicket[]
 }
 
 export function VehicleResumePanel({ resume }: { resume?: VehicleResume }) {
-  if (!resume || !(resume.exchanges.length || resume.open_drafts.length || resume.tickets.length)) return null
+  if (!resume) return null
+  const pending = resume.pending_reconciliation ?? []
+  if (!(resume.exchanges.length || resume.open_drafts.length || resume.tickets.length || pending.length)) return null
   return (
     <Panel as="section" aria-labelledby="vehicle-resume-title" className="grid gap-3 wrap-anywhere">
       <SectionLabel as="h2" id="vehicle-resume-title">На чём остановились</SectionLabel>
+      <TicketList title="Незавершённая сверка с ТОиР" entries={pending} />
       {resume.exchanges.length > 0 && (
         <ol className="grid min-w-0 gap-2">
           {resume.exchanges.map((exchange) => {

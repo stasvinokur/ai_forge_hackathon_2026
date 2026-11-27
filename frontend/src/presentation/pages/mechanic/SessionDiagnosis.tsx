@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { diagnosisMessage, ticketMessage, useDiagnosis } from '../../../application/diagnosis'
+import { diagnosisMessage, rebuildTicketMessage, ticketMessage, useDiagnosis } from '../../../application/diagnosis'
 import type { MechanicApi } from '../../../application/ports'
 import type { SpeechInput } from '../../../application/speechInput'
 import type { SessionTicket } from '../../../application/tickets'
@@ -23,7 +23,8 @@ export function SessionDiagnosis({ api, vehicleId, check, sessions, trend, engin
   const diagnosis = useDiagnosis(api, vehicleId, check.session_id, ticket.receiveDraft)
   const { state, stateError, history, turns, busy, inspectionError } = diagnosis
   const verdict = state?.verdict
-  const { review, receipt } = ticket
+  const { receipt } = ticket
+  const review = ticket.review?.draft.draft_id === state?.obsolete_draft_id ? undefined : ticket.review
   const [page, setPage] = useState<CitationTarget>()
   const disabled = !history || !state || !!busy || !!review?.pending
   const runningChat = busy && busy !== 'inspection' && busy !== 'state'
@@ -71,9 +72,9 @@ export function SessionDiagnosis({ api, vehicleId, check, sessions, trend, engin
         )}
       >
         <QuickQuestions disabled={disabled} ask={diagnosis.ask} />
-        {verdict && state.ticket_allowed && !stateError && !review && !receipt && (
+        {(verdict || state?.obsolete_draft_id) && state?.ticket_allowed && !stateError && !review && !receipt && (
           <Button size="lg" className="w-full" disabled={disabled} onClick={diagnosis.requestDraft}>
-            <IconDoc className="shrink-0" /> {ticketMessage}
+            <IconDoc className="shrink-0" /> {state.obsolete_draft_id ? rebuildTicketMessage : ticketMessage}
           </Button>
         )}
         {review ? (

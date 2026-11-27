@@ -1389,6 +1389,8 @@ export interface components {
             ticket_allowed: boolean;
             ticket_block_reason: components["schemas"]["TicketBlockReason"] | null;
             draft: components["schemas"]["SessionDraftView"] | null;
+            /** Obsolete Draft Id */
+            obsolete_draft_id?: string | null;
         };
         /**
          * SignalQuality
@@ -1489,6 +1491,8 @@ export interface components {
             /** Anomaly Type */
             anomaly_type: string;
             state: components["schemas"]["TicketState"];
+            /** Created By */
+            created_by: string;
             /**
              * Created At
              * Format: date-time
@@ -1771,6 +1775,11 @@ export interface components {
             open_drafts: components["schemas"]["TicketHistoryEntry"][];
             /** Tickets */
             tickets: components["schemas"]["TicketHistoryEntry"][];
+            /**
+             * Pending Reconciliation
+             * @default []
+             */
+            pending_reconciliation: components["schemas"]["TicketHistoryEntry"][];
         };
         /** VehicleSummary */
         VehicleSummary: {
@@ -3308,6 +3317,15 @@ export interface operations {
                     "application/json": components["schemas"]["AuthErrorResponse"];
                 };
             };
+            /** @description Запрос не найден */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
             /** @description Некорректные данные запроса */
             422: {
                 headers: {
@@ -3405,6 +3423,15 @@ export interface operations {
             };
             /** @description Требуется роль администратора и согласие */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Сигнал не найден */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

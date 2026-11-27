@@ -2136,6 +2136,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Запрос не найден",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2306,6 +2316,16 @@
           },
           "422": {
             "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Сигнал не найден",
             "content": {
               "application/json": {
                 "schema": {
@@ -5443,6 +5463,17 @@
                 "type": "null"
               }
             ]
+          },
+          "obsolete_draft_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Obsolete Draft Id"
           }
         },
         "type": "object",
@@ -5744,6 +5775,10 @@
           "state": {
             "$ref": "#/components/schemas/TicketState"
           },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -5757,6 +5792,7 @@
           "session_id",
           "anomaly_type",
           "state",
+          "created_by",
           "created_at"
         ],
         "title": "TicketHistoryEntry"
@@ -6695,6 +6731,14 @@
             },
             "type": "array",
             "title": "Tickets"
+          },
+          "pending_reconciliation": {
+            "items": {
+              "$ref": "#/components/schemas/TicketHistoryEntry"
+            },
+            "type": "array",
+            "title": "Pending Reconciliation",
+            "default": []
           }
         },
         "type": "object",
