@@ -8,6 +8,7 @@ import { createBrowserSpeechInput } from '../infrastructure/speech/browserSpeech
 import { AppHeader } from '../presentation/components/AppHeader'
 import { AuthGuard } from '../presentation/components/AuthGuard'
 import { UserMenu } from '../presentation/components/UserMenu'
+import { AdminAccessPage } from '../presentation/pages/admin/AdminAccessPage'
 import { AdminLayout } from '../presentation/pages/admin/AdminLayout'
 import { AdminRequestPage } from '../presentation/pages/admin/AdminRequestPage'
 import { AdminRequestsPage } from '../presentation/pages/admin/AdminRequestsPage'
@@ -48,28 +49,29 @@ export function App({ api: providedApi }: { api?: MechanicApi }) {
       <AuthProvider api={api}>
         <BrowserRouter>
           <Routes>
-            <Route element={<AuthGuard access="admin" />}>
+            <Route element={<AuthGuard access="admin" recordPageview={api.recordPageview} />}>
               <Route path="/admin" element={<AdminLayout />}>
                 <Route index element={<AdminSignalsPage api={api} />} />
                 <Route path="requests" element={<AdminRequestsPage api={api} />} />
                 <Route path="requests/:id" element={<AdminRequestPage api={api} />} />
                 <Route path="summary" element={<AdminSummaryPage api={api} />} />
+                <Route path="access" element={<AdminAccessPage api={api} />} />
               </Route>
             </Route>
             <Route element={<AppFrame />}>
               <Route element={<AuthGuard access="login" />}>
                 <Route path="/login" element={<LoginPage />} />
               </Route>
-              <Route element={<AuthGuard access="consent" />}>
+              <Route element={<AuthGuard access="consent" recordPageview={api.recordPageview} />}>
                 <Route path="/consent" element={<ConsentPage />} />
               </Route>
-              <Route element={<AuthGuard access="mechanic" />}>
+              <Route element={<AuthGuard access="mechanic" recordPageview={api.recordPageview} />}>
                 <Route path="/mechanic" element={<VehicleSelectPage api={api} />} />
               </Route>
-              <Route element={<AuthGuard access="workshop" />}>
+              <Route element={<AuthGuard access="workshop" recordPageview={api.recordPageview} />}>
                 <Route path="/mechanic/:vehicleId" element={<VehiclePage api={api} speechInput={speechInput} />} />
               </Route>
-              <Route element={<AuthGuard access="chief" />}>
+              <Route element={<AuthGuard access="chief" recordPageview={api.recordPageview} />}>
                 <Route path="/fleet" element={<FleetLayout />}>
                   <Route index element={<FleetOverviewPage api={api} />} />
                   <Route path="costs" element={<CostsPage api={api} />} />

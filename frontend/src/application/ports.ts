@@ -1,3 +1,4 @@
+import type { AccessEvent, AccessFilters, AccessVisit } from '../domain/access'
 import type { AgentEvent } from '../domain/agent'
 import type {
   AdminFilters, AdminPeriod, AdminRequest, AdminRequestDetail, AdminSignal, AdminSummary, SignalResolution, SignalState,
@@ -56,6 +57,8 @@ export interface PartOfferAcceptance {
 }
 
 export interface AdminApi {
+  listAccessEvents(filters: AccessFilters, signal?: AbortSignal): Promise<AccessEvent[]>
+  listAccessVisits(filters: AccessFilters, signal?: AbortSignal): Promise<AccessVisit[]>
   listAdminRequests(filters: AdminFilters, signal?: AbortSignal): Promise<AdminRequest[]>
   getAdminRequest(id: string, signal?: AbortSignal): Promise<AdminRequestDetail>
   listAdminSignals(state: SignalState, offset: number, limit: number, signal?: AbortSignal): Promise<AdminSignal[]>
@@ -68,6 +71,7 @@ export interface MechanicApi extends AdminApi {
   getSession(signal?: AbortSignal): Promise<SessionUser | null>
   acceptConsent(): Promise<SessionUser>
   logout(): Promise<void>
+  recordPageview(path: string): Promise<void>
   listVehicles(signal?: AbortSignal): Promise<VehicleListItem[]>
   getVehicle(vehicleId: string, signal?: AbortSignal): Promise<VehicleDetail>
   getSessionState(selection: InspectionRequest, signal?: AbortSignal): Promise<SessionState>

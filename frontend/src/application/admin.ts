@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AccessFilters } from '../domain/access'
 import type { AdminFilters, AdminPeriod, SignalState } from '../domain/admin'
 import { adminQueryKey, useAuth } from './auth'
 import { ApiError } from './ports'
@@ -62,5 +63,21 @@ export function useAdminSummary(api: AdminApi, period: AdminPeriod) {
   return useQuery({
     queryKey: [...adminQueryKey, 'summary', period],
     queryFn: ({ signal }) => call(api.getAdminSummary(period, signal), signal),
+  })
+}
+
+export function useAccessEvents(api: AdminApi, filters: AccessFilters) {
+  const call = useAdminCall()
+  return useQuery({
+    queryKey: [...adminQueryKey, 'access', filters],
+    queryFn: ({ signal }) => call(api.listAccessEvents(filters, signal), signal),
+  })
+}
+
+export function useAccessVisits(api: AdminApi, offset: number) {
+  const call = useAdminCall()
+  return useQuery({
+    queryKey: [...adminQueryKey, 'visits', offset],
+    queryFn: ({ signal }) => call(api.listAccessVisits({ offset, limit: adminPageSize }, signal), signal),
   })
 }

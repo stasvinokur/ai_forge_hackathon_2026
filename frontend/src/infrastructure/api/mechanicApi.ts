@@ -7,6 +7,7 @@ import { parseAgentEvents } from './sse'
 type AuthUser = components['schemas']['AuthUser']
 type LoginRequest = paths['/api/auth/login']['post']['requestBody']['content']['application/json']
 type ConsentRequest = paths['/api/auth/consent']['post']['requestBody']['content']['application/json']
+type PageviewRequest = paths['/api/audit/pageview']['post']['requestBody']['content']['application/json']
 type SessionStateResponse = components['schemas']['SessionState']
 type MarketOfferConflictResponse = components['schemas']['MarketOfferConflictResponse']
 
@@ -41,7 +42,9 @@ async function readUser(response: Response): Promise<SessionUser> {
 function queryString(filters: object): string {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(filters)) {
-    if (typeof value === 'string' || typeof value === 'number') query.set(key, String(value))
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === 'string' || typeof item === 'number') query.append(key, String(item))
+    }
   }
   return query.size ? `?${query}` : ''
 }
@@ -79,6 +82,21 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
     },
     async logout() {
       await request('/api/auth/logout', { method: 'POST' })
+    },
+    async recordPageview(path) {
+      const body: PageviewRequest = { path }
+      const response = await fetcher('/api/audit/pageview', {
+        ...jsonRequest(body), credentials: 'include', keepalive: true,
+      })
+      await response.body?.cancel()
+    },
+    async listAccessEvents(filters, signal) {
+      const events: components['schemas']['AccessEvent'][] = await (await request(`/api/admin/access${queryString(filters)}`, { signal })).json()
+      return events
+    },
+    async listAccessVisits(filters, signal) {
+      const visits: components['schemas']['AccessVisit'][] = await (await request(`/api/admin/access/visits${queryString(filters)}`, { signal })).json()
+      return visits
     },
     async listAdminRequests(filters, signal) {
       const items: components['schemas']['RequestItem'][] = await (await request(`/api/admin/requests${queryString(filters)}`, { signal })).json()

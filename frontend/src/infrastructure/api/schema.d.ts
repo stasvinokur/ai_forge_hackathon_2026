@@ -83,9 +83,26 @@ export interface paths {
         put?: never;
         /**
          * Зафиксировать согласие на обработку данных
-         * @description Система обрабатывает ваш логин и роль для входа и учёта действий. Вопросы к помощнику сохраняются в журнале и в истории машины. Журнал доступен главному механику и администратору, а история чата по машине — всей бригаде. Администратор видит подробности работы помощника по запросу. Для работы в системе подтвердите согласие на обработку этих данных в соответствии с Федеральным законом № 152-ФЗ «О персональных данных».
+         * @description Система обрабатывает ваш логин и роль для входа и учёта действий. Вопросы к помощнику сохраняются в журнале и в истории машины. Журнал доступен главному механику и администратору, а история чата по машине — всей бригаде. Администратор видит подробности работы помощника по запросу. IP-адрес, браузер и открытые экраны записываются в журнал посещений, его видит только администратор. Для работы в системе подтвердите согласие на обработку этих данных в соответствии с Федеральным законом № 152-ФЗ «О персональных данных».
          */
         post: operations["consent_api_auth_consent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audit/pageview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Зафиксировать открытие экрана */
+        post: operations["pageview_api_audit_pageview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -518,6 +535,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Лента событий посещений */
+        get: operations["access_events_api_admin_access_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/access/visits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сводка визитов */
+        get: operations["access_visits_api_admin_access_visits_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -528,6 +579,66 @@ export interface components {
             url: string;
             /** Price Rub */
             price_rub: number;
+        };
+        /** AccessEvent */
+        AccessEvent: {
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            kind: components["schemas"]["AccessKind"];
+            /** Login */
+            login: string | null;
+            role: components["schemas"]["Role"] | null;
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /** Route */
+            route: string | null;
+            /** Status */
+            status: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Ip */
+            ip: string | null;
+            /** User Agent */
+            user_agent: string;
+            /** Session Hash */
+            session_hash: string | null;
+            /** Id */
+            id: number;
+        };
+        /** @enum {string} */
+        AccessKind: "api" | "page" | "login" | "login_failed" | "logout";
+        /** AccessVisit */
+        AccessVisit: {
+            /** Id */
+            id: number;
+            /** Login */
+            login: string | null;
+            role: components["schemas"]["Role"] | null;
+            /** Ip */
+            ip: string | null;
+            /** Browser */
+            browser: string | null;
+            /** Os */
+            os: string | null;
+            /**
+             * First At
+             * Format: date-time
+             */
+            first_at: string;
+            /**
+             * Last At
+             * Format: date-time
+             */
+            last_at: string;
+            /** Event Count */
+            event_count: number;
+            /** Pages */
+            pages: string[];
         };
         /** AdminRank */
         AdminRank: {
@@ -1072,6 +1183,11 @@ export interface components {
             pdf_page: number;
             /** Condition */
             condition: string;
+        };
+        /** PageviewRequest */
+        PageviewRequest: {
+            /** Path */
+            path: string;
         };
         /** PartPrice */
         PartPrice: {
@@ -1984,6 +2100,46 @@ export interface operations {
                 };
             };
             /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    pageview_api_audit_pageview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PageviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректный путь экрана */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3469,6 +3625,120 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminSummary"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    access_events_api_admin_access_get: {
+        parameters: {
+            query?: {
+                login?: string | null;
+                kind?: components["schemas"]["AccessKind"][];
+                ip?: string | null;
+                /** @description Начало периода (включительно). */
+                from?: string | null;
+                /** @description Конец периода (исключительно). */
+                to?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessEvent"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    access_visits_api_admin_access_visits_get: {
+        parameters: {
+            query?: {
+                login?: string | null;
+                kind?: components["schemas"]["AccessKind"][];
+                ip?: string | null;
+                /** @description Начало периода (включительно). */
+                from?: string | null;
+                /** @description Конец периода (исключительно). */
+                to?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessVisit"][];
                 };
             };
             /** @description Требуется вход */

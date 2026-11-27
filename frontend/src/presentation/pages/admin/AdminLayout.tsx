@@ -6,6 +6,7 @@ const links = [
   { to: '/admin', label: 'Сигналы', end: true },
   { to: '/admin/requests', label: 'Журнал запросов' },
   { to: '/admin/summary', label: 'Сводка' },
+  { to: '/admin/access', label: 'Посещения' },
 ]
 
 export function AdminLayout() {
