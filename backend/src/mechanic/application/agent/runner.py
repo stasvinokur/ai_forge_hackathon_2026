@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from pydantic import JsonValue, ValidationError
 
+from mechanic.application.agent.trace import TurnTrace
 from mechanic.application.errors import ContractError, ExternalServiceError, NotFound
 from mechanic.application.knowledge import (
     FaultTerms,
@@ -57,7 +58,7 @@ from mechanic.domain.models import (
     VerdictColor,
 )
 from mechanic.domain.norms import Norm, ProcedureCondition
-from mechanic.domain.parts import PartsKits
+from mechanic.domain.parts import KitPart, PartsKits
 from mechanic.domain.prices import normalize_designation
 from mechanic.domain.rules.answer_status import AnswerStatus, resolve_answer_status
 from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
@@ -165,6 +166,9 @@ _QUICK_QUESTION = re.compile(
 )
 _SIMPLIFIED = "Помощник работает в упрощённом режиме."
 _PARTS_UNAVAILABLE = "Поиск запчастей сейчас недоступен"
+_REPAIR_ONLY = (
+    "Заявка — на ремонтные работы. Проверку и осмотр оставьте механику в ответе чек-листом."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +197,7 @@ class _Turn:
     explicit_diagnosis: bool
     question: str
     on_usage: Callable[[LLMUsage], None] | None
+    trace: TurnTrace | None = None
     evidence: dict[str, Evidence] = field(default_factory=dict)
     manual_quotes: dict[str, Evidence] = field(default_factory=dict)
     parts_citations: dict[str, Evidence] = field(default_factory=dict)
@@ -277,6 +282,7 @@ class Agent:
         cached_check: CheckContext | None = None,
         announce_check: bool = True,
         on_usage: Callable[[LLMUsage], None] | None = None,
+        trace: TurnTrace | None = None,
     ) -> AsyncGenerator[AgentEvent]:
         """Принимает пользователя и выбор машины от сценария приложения.
 
@@ -307,6 +313,7 @@ class Agent:
             bool(_EXPLICIT_DIAGNOSIS.fullmatch(question.strip())),
             question,
             on_usage,
+            trace,
         )
         if on_usage is not None:
             on_usage(turn.usage)
@@ -469,6 +476,10 @@ class Agent:
                 # Явная команда должна показать вердикт, даже если модель не вызвала ML.
                 yield AgentEvent("tool_started", {"tool": "get_diagnosis"})
                 outcome = await self._diagnose(turn, context.session_id)
+                if turn.trace:
+                    turn.trace.action(
+                        "tool_result", {"tool": "get_diagnosis", "result": outcome.data}
+                    )
                 for event in outcome.events:
                     yield event
                 if outcome.answer is not None:
@@ -519,7 +530,9 @@ class Agent:
                         raise _ToolRejected(
                             "Для справочного вопроса используйте руководство."
                         )
-                    yield AgentEvent("tool_started", {"tool": call.name})
+                    yield AgentEvent(
+                        "tool_started", {"tool": call.name}, tool_call_id=call.id
+                    )
                     if isinstance(args, FinalAnswerArgs):
                         if len(result.tool_calls) != 1:
                             raise _ToolRejected(
@@ -535,7 +548,10 @@ class Agent:
                                 raise _ToolRejected(
                                     "Сначала получите результат выбранной проверки."
                                 )
-                            yield self._operation_answer(turn, question)
+                            event = self._operation_answer(turn, question)
+                            if turn.trace:
+                                turn.trace.tool_result(call, event.data)
+                            yield event
                             return
                         if (
                             args.refusal_reason is None
@@ -556,10 +572,16 @@ class Agent:
                 except (_ToolRejected, TicketPolicyError) as error:
                     outcome = _ToolResult({"error": str(error)})
                 except (ExternalServiceError, NotFound) as error:
+                    outcome = _ToolResult(
+                        {"error": str(error)},
+                        events=(AgentEvent("error", {"message": str(error)}),),
+                    )
                     if len(result.tool_calls) == 1:
+                        if turn.trace:
+                            turn.trace.tool_result(call, outcome.data)
                         raise
-                    yield AgentEvent("error", {"message": str(error)})
-                    outcome = _ToolResult({"error": str(error)})
+                if turn.trace:
+                    turn.trace.tool_result(call, outcome.data)
                 for event in outcome.events:
                     yield event
                 if outcome.answer is not None:
@@ -584,7 +606,11 @@ class Agent:
     ) -> LLMResult:
         turn.rounds += 1
         try:
-            result = await self._llm.chat(messages, tools, choice)
+            result = await (
+                turn.trace.chat(self._llm, messages, tools, choice)
+                if turn.trace is not None
+                else self._llm.chat(messages, tools, choice)
+            )
         except LLMRequestError as error:
             if error.error_detail is not None:
                 turn.error_details.append(error.error_detail)
@@ -730,6 +756,10 @@ class Agent:
             )
             if refusal is None:
                 data["norms"] = self._norms_for_prompt(turn, diagnosis.anomaly_type)
+                if turn.draft_requested:
+                    data["kit_repairs"] = self._kit_repairs_for_prompt(
+                        turn, diagnosis.anomaly_type
+                    )
             elif turn.diagnostic:
                 answer = refusal
         return _ToolResult(data, events, answer)
@@ -976,16 +1006,18 @@ class Agent:
         cited = verify_answer(
             "", cited_chunk_ids=args.evidence_ids, evidence=turn.evidence.values()
         ).cited_evidence
-        conclusion = args.conclusion
-        if unsupported_release_prohibition(conclusion, cited):
-            conclusion = (
-                " ".join(
-                    statement
-                    for statement in split_statements(conclusion)
-                    if not unsupported_release_prohibition(statement, cited)
-                )
-                or RELEASE_RECOMMENDATION
-            )
+        code = turn.diagnosis.anomaly_type or ""
+        release_rules = (
+            statement
+            for statement in split_statements(args.conclusion)
+            if unsupported_release_prohibition(statement, ())
+            and not unsupported_release_prohibition(statement, cited)
+        )
+        repair_conclusion = (
+            f"По проверке выявлено отклонение {code}. "
+            "Требуются ремонтные работы по руководству."
+        )
+        conclusion = " ".join((repair_conclusion, *release_rules))
         text = "\n".join((conclusion, *args.operations))
         if refusal := self._numeric_engine_refusal(turn, text):
             raise _ToolRejected(refusal.message)
@@ -998,7 +1030,6 @@ class Agent:
             raise _ToolRejected(
                 "Проверьте ссылки и величины в черновике по руководству."
             )
-        code = turn.diagnosis.anomaly_type or ""
         self.validate_ticket_text(
             turn.context.engine,
             code,
@@ -1058,6 +1089,37 @@ class Agent:
             (*terms.common, *terms.by_engine.get(engine, ())),
         )
 
+    def _kit_repairs(
+        self, engine: str, code: str, evidence: Mapping[str, Evidence]
+    ) -> Iterable[tuple[Evidence, str]]:
+        for part in self._parts_kits.get((engine, code), ()):
+            repair = part.repair
+            if (
+                repair is not None
+                and (source := evidence.get(repair.chunk_id)) is not None
+                and source.doc_id == repair.doc_id
+                and source.doc_id in self._manuals_by_engine[engine]
+                and source.pdf_pages == (repair.pdf_page,)
+                and engine in source.engines
+                and matching_quote(source, repair.quote)
+                and self._procedure_actions.is_repair_work(repair.operation)
+            ):
+                yield source, repair.operation
+
+    def _kit_repairs_for_prompt(self, turn: _Turn, code: str) -> list[JsonValue]:
+        engine = turn.context.engine
+        evidence = {
+            item.chunk_id: item
+            for part in self._parts_kits.get((engine, code), ())
+            if part.repair is not None and self._kit_part_source(engine, part) is not None
+            for item in self._page_evidence(engine, part.repair.doc_id, part.repair.pdf_page)
+        }
+        repairs = []
+        for source, operation in self._kit_repairs(engine, code, evidence):
+            turn.evidence[source.chunk_id] = source
+            repairs.append({**_evidence_for_prompt(source), "operation": operation})
+        return repairs
+
     def validate_ticket_text(
         self,
         engine: str,
@@ -1079,33 +1141,55 @@ class Agent:
             raise TicketPolicyError(
                 "Для ограничения выпуска нужно правило с условием и страницей руководства."
             )
-        prescriptions = self._ticket_prescriptions(engine, code, evidence)
-        if not prescriptions:
+        if any(self._procedure_actions.contains_check(work) for work in operations):
+            raise TicketPolicyError(_REPAIR_ONLY)
+        kit_works = {
+            " ".join(work.split()).casefold()
+            for _, work in self._kit_repairs(
+                engine, code, {item.chunk_id: item for item in evidence}
+            )
+        }
+        repairs = tuple(
+            item
+            for item in self._ticket_prescriptions(engine, code, evidence)
+            if self._procedure_actions.is_repair(item)
+        )
+        if not repairs and not kit_works:
             raise TicketPolicyError(missing_instruction_message(engine, code))
         for operation in operations:
-            if not self._procedure_actions.supports(operation, prescriptions):
+            if (
+                " ".join(operation.split()).casefold() not in kit_works
+                and not self._procedure_actions.supports(operation, repairs)
+            ):
                 raise TicketPolicyError(
                     f"В руководстве нет подтверждения для работы «{operation}». "
-                    "Укажите действие по этому узлу из процитированной процедуры."
+                    "Укажите ремонтное действие из процитированной процедуры и сохраните его условия."
                 )
 
     def _fallback_draft(
-        self, turn: _Turn, code: str, prescription: Prescription
+        self, turn: _Turn, source: Evidence, work: str
     ) -> _ToolResult:
-        work = " ".join(prescription.text.split())
-        if code == "F02" and self._procedure_actions.supports(
-            "Проверить давление масла на прогретом двигателе.", (prescription,)
-        ):
-            work = "Проверить давление масла на прогретом двигателе."
+        work = " ".join(work.split())
         if len(work) > SIMPLIFIED_STEP_LIMIT:
             raise _ToolRejected("Для черновика нужна краткая операция из руководства.")
         return self._draft(
             turn,
             DraftTicketArgs(
-                conclusion=f"По проверке выявлено отклонение {code}. Требуется осмотр узла.",
+                conclusion="Требуются ремонтные работы по руководству.",
                 operations=(work,),
-                evidence_ids=(prescription.source.chunk_id,),
+                evidence_ids=(source.chunk_id,),
             ),
+        )
+
+    def _kit_part_source(self, engine: str, part: KitPart) -> Evidence | None:
+        return next(
+            (
+                item
+                for item in self._page_evidence(engine, part.doc_id, part.pdf_page)
+                if item.chunk_id == part.chunk_id
+                and supported_spare_parts((part.designation,), (item,), kit=(part,))
+            ),
+            None,
         )
 
     def _draft_parts(
@@ -1122,17 +1206,7 @@ class Agent:
         }
         by_chunk = {item.chunk_id: item for item in evidence}
         for part in self._parts_kits.get((engine, request.anomaly_type), ()):
-            chunk = next(
-                (
-                    item
-                    for item in self._page_evidence(engine, part.doc_id, part.pdf_page)
-                    if item.chunk_id == part.chunk_id
-                ),
-                None,
-            )
-            if chunk is None or not supported_spare_parts(
-                (part.designation,), (chunk,), kit=(part,)
-            ):
+            if (chunk := self._kit_part_source(engine, part)) is None:
                 continue
             by_chunk.setdefault(chunk.chunk_id, chunk)
             by_designation[normalize_designation(part.designation)] = DraftPart(
@@ -1194,6 +1268,7 @@ class Agent:
         excerpts: tuple[tuple[Evidence, str], ...] = ()
         norms: tuple[SourcedNorm, ...] = ()
         prescriptions: tuple[Prescription, ...] = ()
+        kit_repairs: tuple[tuple[Evidence, str], ...] = ()
         engine = context.engine
         allowed, reason = self._ticket_availability(turn, check)
         pending = turn.draft_requested and turn.draft is None
@@ -1209,10 +1284,17 @@ class Agent:
                 prescriptions = self._ticket_prescriptions(
                     engine, code, turn.evidence.values()
                 )
-                if not prescriptions:
+                if prepare_draft:
+                    kit_repairs = tuple(self._kit_repairs(engine, code, turn.evidence))
+                needs_repair = prepare_draft and not kit_repairs and not any(
+                    self._procedure_actions.is_repair(item) for item in prescriptions
+                )
+                if needs_repair or (not norms and not prescriptions):
                     yield AgentEvent("tool_started", {"tool": "search_manual"})
-                    fragments = await self._find(turn, " ".join(nodes), k=5)
-                    prescriptions = self._ticket_prescriptions(engine, code, fragments)
+                    await self._find(turn, " ".join(nodes), k=5)
+                    prescriptions = self._ticket_prescriptions(
+                        engine, code, turn.evidence.values()
+                    )
                 if not norms:
                     excerpts = _prescription_excerpts(prescriptions)
                     if not excerpts:
@@ -1228,11 +1310,18 @@ class Agent:
 
         draft_message = reason if pending else None
         if code and prepare_draft:
-            for prescription in prescriptions:
+            candidates = (
+                *kit_repairs,
+                *(
+                    (item.source, item.text)
+                    for item in prescriptions
+                    if self._procedure_actions.is_repair(item)
+                ),
+            )
+            for source, work in candidates:
                 try:
-                    draft = self._fallback_draft(turn, code, prescription)
-                except (_ToolRejected, TicketPolicyError) as error:
-                    draft_message = str(error)
+                    draft = self._fallback_draft(turn, source, work)
+                except (_ToolRejected, TicketPolicyError):
                     continue
                 yield AgentEvent("tool_started", {"tool": "draft_ticket"})
                 for event in draft.events:
@@ -1245,7 +1334,7 @@ class Agent:
             for _, quote in excerpts
         ]
         refusal = None
-        if code and prepare_draft and not prescriptions:
+        if code and prepare_draft and turn.draft is None:
             draft_message = missing_instruction_message(engine, code)
             refusal = Refusal("insufficient_data", draft_message)
         sections = AnswerSections(
@@ -1310,6 +1399,9 @@ class Agent:
         answer: FinalAnswerArgs,
         final_tool: LLMTool,
     ) -> AsyncIterator[AgentEvent]:
+        trace = turn.trace
+        if trace:
+            trace.tool_result(call, {"status": "Проверка итогового ответа"})
         if (
             turn.draft_requested
             and turn.draft is None
@@ -1355,6 +1447,15 @@ class Agent:
                 "unknown_evidence_ids": list(verification.unknown),
             }
             messages.append(_tool_message(call, correction))
+            if trace:
+                trace.tool_result(call, correction)
+                trace.action(
+                    "verifier_retry",
+                    {
+                        "unsupported_numbers": list(verification.unsupported),
+                        "unknown_evidence_ids": list(verification.unknown),
+                    },
+                )
             messages.append(
                 {
                     "role": "user",
@@ -1364,13 +1465,20 @@ class Agent:
                     ),
                 }
             )
-            yield AgentEvent("tool_started", {"tool": FINAL_ANSWER.name})
+            yield AgentEvent(
+                "tool_started", {"tool": FINAL_ANSWER.name}, tool_call_id=call.id
+            )
             try:
                 result = await self._chat(
                     turn, messages, (final_tool,), final_tool.name
                 )
                 if len(result.tool_calls) == 1:
-                    amended = _parse_call(result.tool_calls[0], turn)
+                    call = result.tool_calls[0]
+                    amended = _parse_call(call, turn)
+                    if trace:
+                        trace.tool_result(
+                            call, {"status": "Повторная проверка итогового ответа"}
+                        )
                     if (
                         isinstance(amended, FinalAnswerArgs)
                         and amended.kind == answer.kind
@@ -1395,9 +1503,20 @@ class Agent:
                         )
             except LLMUnavailableError:
                 raise
-            except ExternalServiceError, _ToolRejected:
+            except (ExternalServiceError, _ToolRejected) as error:
                 # Уже полученный ответ можно отдать после локальной очистки.
-                pass
+                if trace:
+                    trace.tool_result(call, {"error": str(error)})
+        if trace:
+            trace.action(
+                "verifier",
+                {
+                    "removed_numbers": list(verification.unsupported),
+                    "removed_evidence_ids": list(verification.unknown),
+                    "uncited_steps": verification.has_uncited_steps,
+                    "release_replaced": verification.release_replaced,
+                },
+            )
         code = (
             turn.diagnosis.anomaly_type if turn.diagnostic and turn.diagnosis else None
         )
@@ -1446,6 +1565,8 @@ class Agent:
             parts.extend(conflict_text(entries) for entries in conflicts)
             displayed[key] = "\n\n".join(parts)
             event = _with_conflicts(event, conflicts)
+        if trace:
+            trace.tool_result(call, event.data)
         yield event
 
     def _refusal_answer(self, turn: _Turn, refusal: Refusal) -> AgentEvent:

@@ -97,6 +97,7 @@ class AgentEvent:
     removed_numbers: bool = False
     has_uncited_steps: bool = False
     draft_parts: DraftParts | None = None
+    tool_call_id: str | None = None
 
 
 def evidence_citations(evidence: Sequence[Evidence]) -> list[JsonValue]:

@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from time import perf_counter
 
@@ -27,6 +27,7 @@ from pydantic import BaseModel, ValidationError
 from mechanic.application.agent.tools import validation_detail
 from mechanic.application.errors import ContractError
 from mechanic.application.ports import (
+    LLMAttempt,
     LLMMessage,
     LLMRequestError,
     LLMResult,
@@ -113,7 +114,7 @@ def _encode_tool_choice(choice: str) -> ChatCompletionToolChoiceOptionParam:
 
 def _read_message(
     response: ChatCompletion,
-) -> tuple[str | None, tuple[LLMToolCall, ...], int] | None:
+) -> tuple[ChatCompletionMessage, tuple[LLMToolCall, ...], int] | None:
     choices = getattr(response, "choices", None)
     if not isinstance(choices, list) or not choices:
         return None
@@ -132,10 +133,18 @@ def _read_message(
     except AttributeError, TypeError:
         return None
     return (
-        message.content,
+        message,
         calls,
         len(tool_calls) + int(message.function_call is not None),
     )
+
+
+def _reasoning(message: ChatCompletionMessage) -> tuple[str | None, str | None]:
+    extra = message.model_extra or {}
+    for field in ("reasoning", "reasoning_content", "thinking"):
+        if isinstance(value := extra.get(field), str) and value.strip():
+            return value, field
+    return None, None
 
 
 def _final_answer_error(
@@ -166,6 +175,7 @@ class OllamaOpenAICompatLLM:
         self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None
     ) -> None:
         self._model = settings.llm_model
+        self._reasoning_effort = settings.llm_reasoning_effort
         url = httpx.URL(settings.llm_base_url)
         direct_cloud = (url.scheme, url.host, url.port) == ("https", "ollama.com", None)
         key = settings.llm_api_key or (
@@ -202,20 +212,41 @@ class OllamaOpenAICompatLLM:
         tool_choice: str = "auto",
     ) -> OllamaResult:
         start = perf_counter()
-        attempts: list[LLMUsage | None] = []
+        attempts: list[LLMAttempt] = []
         validation_errors: list[str] = []
         final_tool = next((tool for tool in tools if tool.name == _FINAL_ANSWER), None)
         try:
             while True:
-                attempts.append(None)
-                response = await self._complete(messages, tools, tool_choice)
-                attempts[-1] = self._usage(response)
-                message = _read_message(response)
-                if message is None and tool_choice != _FINAL_ANSWER:
-                    raise OllamaContractError("Ollama не вернул ответ модели.")
-                content, calls, tool_count = (
-                    message if message is not None else (None, (), 0)
+                attempt_started = perf_counter()
+                try:
+                    response = await self._complete(messages, tools, tool_choice)
+                except OllamaRequestError as error:
+                    attempts.append(
+                        LLMAttempt(
+                            (perf_counter() - attempt_started) * 1000,
+                            None,
+                            error=str(error),
+                        )
+                    )
+                    raise
+                parsed = _read_message(response)
+                message, calls, tool_count = parsed if parsed else (None, (), 0)
+                reasoning, field = (
+                    _reasoning(message)
+                    if message is not None and self._reasoning_effort != "none"
+                    else (None, None)
                 )
+                attempt = LLMAttempt(
+                    (perf_counter() - attempt_started) * 1000,
+                    self._usage(response),
+                    message.content if message is not None else None,
+                    calls,
+                    reasoning,
+                    field,
+                )
+                attempts.append(attempt)
+                if parsed is None and tool_choice != _FINAL_ANSWER:
+                    raise OllamaContractError("Ollama не вернул ответ модели.")
 
                 if tool_choice != _FINAL_ANSWER:
                     if tool_count != len(calls) or len(
@@ -233,6 +264,7 @@ class OllamaOpenAICompatLLM:
                 error = _final_answer_error(calls, tool_count, final_tool.parameters)
                 if error is None:
                     break
+                attempts[-1] = replace(attempt, error=error)
                 validation_errors.append(error)
                 if len(attempts) == 2:
                     raise OllamaContractError(
@@ -252,18 +284,25 @@ class OllamaOpenAICompatLLM:
                 tools = [final_tool]
                 tool_choice = _FINAL_ANSWER
         except OllamaRequestError as error:
-            error.attempt_usages = tuple(attempts)
-            error.usage = _total_usage(attempts)
+            if attempts[-1].error is None:
+                attempts[-1] = replace(attempts[-1], error=str(error))
+            error.attempts = tuple(attempts)
+            error.attempt_usages = tuple(item.usage for item in attempts)
+            error.usage = _total_usage(error.attempt_usages)
             error.error_detail = " ".join(dict.fromkeys(validation_errors)) or None
             raise
 
+        usages = tuple(item.usage for item in attempts)
         return OllamaResult(
-            content,
-            calls,
-            _total_usage(attempts),
+            attempt.content,
+            attempt.tool_calls,
+            _total_usage(usages),
             (perf_counter() - start) * 1000,
-            tuple(attempts),
+            usages,
             error_detail=" ".join(dict.fromkeys(validation_errors)) or None,
+            reasoning=attempt.reasoning,
+            reasoning_field=attempt.reasoning_field,
+            attempts=tuple(attempts),
         )
 
     async def _complete(
@@ -275,7 +314,7 @@ class OllamaOpenAICompatLLM:
                 messages=[_encode_message(message) for message in messages],
                 tools=[_encode_tool(tool) for tool in tools] if tools else omit,
                 tool_choice=_encode_tool_choice(tool_choice) if tools else omit,
-                extra_body={"reasoning_effort": "none"},
+                extra_body={"reasoning_effort": self._reasoning_effort},
             )
         except APITimeoutError:
             failure = OllamaUnavailableError("Истекло время ожидания ответа Ollama.")

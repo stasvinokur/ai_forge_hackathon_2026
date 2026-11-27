@@ -1,10 +1,10 @@
-"""Проверка работ наряда по предписаниям из руководства."""
+"""Проверка работ по предписаниям из руководства."""
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from mechanic.domain.models import Evidence, NonEmptyText
 from mechanic.domain.rules.injection import sanitize_external_text
@@ -14,7 +14,9 @@ from .source_terms import term_keys
 
 _LIST_ITEM = re.compile(r"(?:^|\n)\s*(?:\d+[.)]|\d+(?:\.\d+)+\.?|[•−-])\s+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z«])|\n\s*\n")
-_JOIN = re.compile(r"\s+(?:и|затем|или)\s+|[,;]\s+", re.IGNORECASE)
+_JOIN = re.compile(
+    r"[,;]\s*(?:(?:и|затем|или)\s+)?|\s+(?:и|затем|или)\s+", re.IGNORECASE
+)
 _DESCRIPTION = re.compile(
     r"\b(?:установлен\w*|расположен\w*|размещ[её]н\w*|находится)\b", re.IGNORECASE
 )
@@ -56,6 +58,7 @@ _GENERIC_INSPECTION = term_keys("состояние внешний визуал�
 class ActionForms(BaseModel, extra="forbid", frozen=True):
     verbs: NonEmptyText
     nouns: NonEmptyText
+    ticket: StrictBool = True
 
 
 class _Action(NamedTuple):
@@ -81,6 +84,29 @@ class ProcedureActions:
     def __init__(self, forms: Mapping[str, ActionForms]) -> None:
         self._verbs = self._compile(forms, "verbs")
         self._nouns = self._compile(forms, "nouns")
+        self._repair_groups = frozenset(name for name, form in forms.items() if form.ticket)
+
+    def is_repair(self, prescription: Prescription) -> bool:
+        return prescription.action.kind in self._repair_groups
+
+    def _work_actions(self, work: str) -> Iterable[tuple[str, tuple[_Action, ...]]]:
+        for statement, _ in _statements(work):
+            for clause in self._clauses(statement):
+                yield clause, tuple(self._actions(clause, named_work=True))
+
+    def contains_check(self, work: str) -> bool:
+        return any(
+            action.kind not in self._repair_groups
+            for _, actions in self._work_actions(work)
+            for action in actions
+        )
+
+    def is_repair_work(self, work: str) -> bool:
+        clauses = tuple(self._work_actions(work))
+        return bool(clauses) and all(
+            actions and all(action.kind in self._repair_groups for action in actions)
+            for _, actions in clauses
+        )
 
     @staticmethod
     def _compile(forms: Mapping[str, ActionForms], name: str) -> re.Pattern[str]:
@@ -95,7 +121,10 @@ class ProcedureActions:
             head, tail = sentence[start : match.start()], sentence[match.end() :]
             if (
                 match[0].startswith(";")
-                or (self._verbs.search(head) and self._verbs.match(tail))
+                or (
+                    (self._verbs.search(head) or self._nouns.match(head))
+                    and (self._verbs.match(tail) or self._nouns.match(tail))
+                )
                 or _DESCRIPTION.search(tail.split(",", 1)[0])
             ):
                 yield head.strip()
@@ -184,24 +213,22 @@ class ProcedureActions:
 
     def supports(self, work: str, prescriptions: Sequence[Prescription]) -> bool:
         found = False
-        for statement, _ in _statements(work):
-            for clause in self._clauses(statement):
-                actions = tuple(self._actions(clause, named_work=True))
-                if not actions or any(
-                    not action.target
-                    or not any(
-                        action.kind == item.action.kind
-                        and action.target <= item.action.target
-                        and action.terms <= item.action.terms
-                        and verify_answer(
-                            clause,
-                            cited_chunk_ids=(item.source.chunk_id,),
-                            evidence=(item.source,),
-                        ).ok
-                        for item in prescriptions
-                    )
-                    for action in actions
-                ):
-                    return False
-                found = True
+        for clause, actions in self._work_actions(work):
+            if not actions or any(
+                not action.target
+                or not any(
+                    action.kind == item.action.kind
+                    and action.target <= item.action.target
+                    and action.terms <= item.action.terms
+                    and verify_answer(
+                        clause,
+                        cited_chunk_ids=(item.source.chunk_id,),
+                        evidence=(item.source,),
+                    ).ok
+                    for item in prescriptions
+                )
+                for action in actions
+            ):
+                return False
+            found = True
         return found
