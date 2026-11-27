@@ -84,6 +84,23 @@ def test_shield_delimits_external_text() -> None:
     assert snippet.text == "Осмотрите насос."
 
 
+@pytest.mark.parametrize(("confidence", "rerecord"), [(0.48, True), (0.49, True), (0.5, False)])
+def test_rerecord_threshold_is_strict(
+    vehicles: dict[str, Vehicle],
+    matrix: ApplicabilityMatrix,
+    thresholds: TriageThresholds,
+    confidence: float,
+    rerecord: bool,
+) -> None:
+    vehicle = vehicles["B332BP98"]
+    session = next(item for item in vehicle.sessions if item.session_id == "S-0158")
+    verdict = assess_verdict(
+        vehicle, session.model_copy(update={"confidence": confidence}), matrix, thresholds
+    )
+    assert verdict.rerecord_recommended is rerecord
+    assert verdict.color == VerdictColor.YELLOW_PRELIMINARY
+
+
 @pytest.mark.parametrize(
     "command",
     [

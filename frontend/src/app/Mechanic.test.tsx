@@ -311,7 +311,7 @@ test.each([
 })
 
 test('чат показывает detail при исчерпании дневного лимита', async () => {
-  const detail = 'Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику.'
+  const detail = 'Дневной лимит вопросов исчерпан. Попробуйте завтра.'
   const fetcher = vi.fn(async () => Response.json({ detail }, { status: 429, headers: { 'Retry-After': '120' } }))
   openPage({ chat: createMechanicApi(fetcher).chat })
 
@@ -613,6 +613,21 @@ test.each([
   if (notice) expect(await card.findByText(notice)).toBeTruthy()
   else expect(card.queryByText(/вердикт предварительный/)).toBeNull()
   if (signal_quality === 'warning') expect(card.getByText('В записи есть помехи')).toBeTruthy()
+})
+
+test.each([0.48, 0.49])('предлагает повторить запись при уверенности %s и оставляет осмотр доступным', async (confidence) => {
+  openPage({
+    chat: chatEvents({
+      event: 'verdict',
+      data: { ...verdict, confidence, signal_quality: 'warning', color: 'yellow_preliminary', rerecord_recommended: true },
+    }),
+  })
+  await diagnose()
+
+  const card = within(await screen.findByRole('region', { name: 'Предварительно: модель не уверена' }))
+  expect(card.getByText('Сначала повторите запись. Осмотр узла по-прежнему доступен.')).toBeTruthy()
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: inspectionLabel })).disabled).toBe(false)
+  expect(screen.queryByRole('button', { name: ticketLabel })).toBeNull()
 })
 
 test('непригодная запись не показывает код, уверенность и возможность создать заявку', async () => {
@@ -1091,7 +1106,7 @@ test('у каждого структурированного шага своя �
 
 test.each(['поток', 'история'])('показывает текст и одну таблицу расхождения нормативов (%s)', async (source) => {
   const introduction = 'В руководствах приведены разные значения.'
-  const recommendation = 'Перед работой согласуйте с главным механиком.'
+  const recommendation = 'Отложите затяжку до проверки применимого значения.'
   const text = [
     introduction,
     '',
@@ -1147,7 +1162,7 @@ test('404 страницы PDF оставляет диалог открытым 
 })
 
 test('C2 показывает в чате текст отказа сервера на вопрос о перегоне', async () => {
-  const message = 'Данных недостаточно, чтобы разрешить перегон. Решение принимает главный механик.'
+  const message = 'В руководстве нет разрешения на перегон в этих условиях. Зафиксируйте показания приборов на стоянке и проверьте условия буксировки по руководству.'
   const answer: AgentAnswer = {
     kind: 'direct',
     sections: { answer: message },
@@ -1169,6 +1184,28 @@ test('C2 показывает в чате текст отказа сервера
   expect(fetcher).toHaveBeenCalledWith('/api/chat', expect.objectContaining({
     body: JSON.stringify({ vehicle_id: vehicle.vehicle_id, session_id: latest.session_id, message: question, draft_requested: false }),
   }))
+})
+
+test('контакт производителя открывает страницу PDF из отдельного блока ответа', async () => {
+  const quote = 'Замечания принимаются по указанному в руководстве адресу.'
+  const answer: AgentAnswer = {
+    kind: 'direct', status: 'not_found', sections: { answer: 'В руководстве нет ответа.' },
+    citations: [citation], refusal_reason: 'insufficient_data',
+    manufacturer_contact: { organization: 'ОАО «Автодизель»', quote, citation },
+  }
+  const getPdfPage = vi.fn().mockRejectedValue(new ApiError(404, 'Руководство не загружено.'))
+  openPage({ chat: chatEvents({ event: 'answer', data: answer }), getPdfPage })
+  await ask('Как настроить передачу кодов?')
+
+  const contact = within((await screen.findByRole('heading', { name: 'Контакт производителя' })).parentElement!)
+  expect(contact.getByText(quote).tagName).toBe('BLOCKQUOTE')
+  expect(screen.getAllByRole('button', { name: citationLabel })).toHaveLength(1)
+  fireEvent.click(contact.getByRole('button', { name: citationLabel }))
+  expect(await screen.findByRole('dialog', { name: citationLabel })).toBeTruthy()
+  expect(getPdfPage).toHaveBeenCalledWith({
+    citation: { doc_id: citation.doc_id, pdf_page: citation.pdf_page, designation: citation.designation },
+    highlight: quote,
+  }, expect.anything())
 })
 
 test.each(['поток', 'история'])('показывает наблюдения и причину отказа при отсутствии инструкции (%s)', async (source) => {
@@ -1200,7 +1237,7 @@ test.each([{}, { answer: ' \n ' }])('показывает запасной от�
   openPage({ chat: chatEvents({ event: 'answer', data: { ...directAnswer, citations: [], sections, refusal_reason: 'low_relevance' } }) })
   await ask('Есть ли такая операция в руководстве?')
   const banner = await within(screen.getByRole('article', { name: 'Агент' })).findByText(
-    'В руководстве на ЯМЗ-236М2 не нашлось ответа. Рекомендую осмотр и дефектовку узла.',
+    'В руководстве на ЯМЗ-236М2 нет ответа. Сфотографируйте маркировку узла и зафиксируйте наблюдаемый симптом.',
   )
   expect(banner.getAttribute('role')).toBe('status')
   expect(screen.queryByText('low_relevance')).toBeNull()

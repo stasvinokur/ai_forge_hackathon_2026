@@ -56,6 +56,7 @@ def matrix() -> dict[str, dict[str, Applicability]]:
 @pytest.fixture(scope="module")
 def thresholds() -> TriageThresholds:
     return TriageThresholds(
+        rerecord_below=0.5,
         preliminary_confidence=0.6,
         grey_zone_score=0.3,
         quarantine_confidence=0.6,

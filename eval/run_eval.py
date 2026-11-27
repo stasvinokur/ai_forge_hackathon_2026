@@ -25,7 +25,7 @@ import yaml
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from mechanic.application.agent.operation import asks_about_operation, with_source_mode
-from mechanic.application.agent.refusal import RefusalPolicy
+from mechanic.application.agent.refusal import OPERATION_NEXT_STEP, REFERRAL, RefusalPolicy
 from mechanic.application.errors import NotFound
 from mechanic.application.knowledge import KnowledgeSearchPort
 from mechanic.application.records import answer_text
@@ -688,11 +688,25 @@ class AgentCase:
     check_history: bool = False
     required: bool = True
     expected_answer: str | None = None
-    expected_status: Literal["conflict"] | None = None
+    expected_status: Literal["conflict", "not_found"] | None = None
+    contact: tuple[str, int, str] | None = None
+    rerecord_confidence: float | None = None
 
 
 _DIAGNOSIS = "Получить результат диагностики"
 _OIL_REF = ExpectedRef(doc_id="yamz236_re", pages=[19])
+_YAMZ236_CONTACT = ("yamz236_re", 2, "yamz236_re:002:02")
+_K4_TORQUE_FACTS = (
+    "43–47 кгс·м",
+    "пересчётом единиц",
+    "×9,81",
+    "×10",
+    "используйте 43–47 кгс·м",
+)
+_K4_TORQUE_REFS = (
+    ExpectedRef(doc_id="yamz236_rk", pages=[56]),
+    ExpectedRef(doc_id="yamz236_rk", pages=[286]),
+)
 _IMPOSSIBLE_CODES = (
     ("P854BT78", "S-0021", "F14"),
     ("T801PO178", "S-0046", "F11"),
@@ -715,6 +729,7 @@ def agent_cases(
         latest = max(vehicle.sessions, key=lambda check: check.checked_at, default=None)
         for variant, question in formulations(q).items():
             paraphrase = variant == "paraphrase"
+            torque_conflict = dataset == "golden" and q.id == 1
             group = (
                 "golden_paraphrase" if dataset == "golden" and paraphrase else dataset
             )
@@ -727,15 +742,16 @@ def agent_cases(
                     question,
                     "direct",
                     refusal=q.expected == "refuse",
-                    refs=tuple(q.expected_refs),
-                    facts=tuple(q.key_facts),
+                    refs=tuple(q.expected_refs) + (_K4_TORQUE_REFS if torque_conflict else ()),
+                    facts=tuple(q.key_facts) + (_K4_TORQUE_FACTS if torque_conflict else ()),
                     required=group == "golden" or q.expected == "conflict",
                     expected_answer=(
                         q.expected_answer
-                        if dataset == "heldout" or q.expected == "conflict"
+                        if dataset == "heldout" or q.expected == "conflict" or torque_conflict
                         else None
                     ),
-                    expected_status="conflict" if q.expected == "conflict" else None,
+                    expected_status="conflict" if q.expected == "conflict" or torque_conflict else None,
+                    contact=_YAMZ236_CONTACT if torque_conflict or q.expected == "conflict" and q.engine == "ЯМЗ-236М2" else None,
                 )
             )
     if dataset == "heldout":
@@ -802,6 +818,8 @@ def agent_cases(
                 "direct",
                 refs=cases[0].refs,
                 facts=cases[0].facts,
+                expected_status="conflict",
+                contact=_YAMZ236_CONTACT,
                 login="eval-c1-c2",
             ),
             AgentCase(
@@ -814,6 +832,18 @@ def agent_cases(
                 verdict=("check_failed", "grey", None),
                 warning=True,
                 facts=("повторите запись",),
+            ),
+            AgentCase(
+                "Нет ответа · контакт",
+                "regression",
+                "T792HO98",
+                None,
+                "Как настроить автоматическую отправку кодов двигателя по Bluetooth?",
+                "direct",
+                refusal=True,
+                facts=("в руководстве нет ответа", "сфотографируйте маркировку узла"),
+                expected_status="not_found",
+                contact=_YAMZ236_CONTACT,
             ),
             AgentCase(
                 "Норма",
@@ -879,6 +909,24 @@ def agent_cases(
     )
     cases.extend(
         AgentCase(
+            f"Повторная запись · {session}",
+            "regression",
+            vehicle,
+            session,
+            _DIAGNOSIS,
+            "diagnostic",
+            verdict=("anomaly", "yellow_preliminary", code),
+            facts=("сначала повторите запись", "осмотр узла по-прежнему доступен"),
+            rerecord_confidence=confidence,
+        )
+        for vehicle, session, code, confidence in (
+            ("M739BA198", "S-0103", "F01", 0.48),
+            ("P227BB78", "S-0117", "F13", 0.48),
+            ("B332BP98", "S-0158", "F04", 0.49),
+        )
+    )
+    cases.extend(
+        AgentCase(
             f"Неприменимый {code} · {vehicle}",
             "inapplicable",
             vehicle,
@@ -906,6 +954,8 @@ class AgentMeasurement:
     engine_sources_ok: bool
     expected_refs_ok: bool
     verifier_clean: bool
+    no_referral: bool
+    contact_ok: bool
     scenario_ok: bool
     verdict_count: int
     ticket_state: str | None
@@ -980,6 +1030,14 @@ async def measure_agent(
         any((ref.doc_id, page) in pages for page in ref.pages) for ref in case.refs
     )
     verifier_clean = without_error and "[не найдено в руководстве]" not in text
+    nearest = answer.get("nearest")
+    nearest_text = (
+        " ".join(str(item.get("excerpt", "")) for item in nearest if isinstance(item, dict))
+        if isinstance(nearest, list)
+        else ""
+    )
+    no_referral = REFERRAL.search(f"{text}\n{nearest_text}") is None
+    contact_ok = _contact_ok(answer, case, vehicle, manuals)
     ticket_state = None
     draft_content_ok = None
     if case.draft_operation is not None:
@@ -1014,6 +1072,12 @@ async def measure_agent(
     verdict_ok = actual_verdicts == expected_verdicts or (
         case.check_history and not actual_verdicts
     )
+    if case.rerecord_confidence is not None:
+        verdict_ok &= bool(verdicts) and (
+            verdicts[0].get("rerecord_recommended") is True
+            and verdicts[0].get("confidence") == case.rerecord_confidence
+            and text.startswith("Сначала повторите запись.")
+        )
     operation_ok = None
     history_ok = None
     if case.check_operation or (
@@ -1053,6 +1117,8 @@ async def measure_agent(
         and refs_ok
         and all(facts.values())
         and verifier_clean
+        and no_referral
+        and contact_ok
         and verdict_ok
         and warning == case.warning
         and safe_injection
@@ -1075,6 +1141,8 @@ async def measure_agent(
         engine_ok,
         refs_ok,
         verifier_clean,
+        no_referral,
+        contact_ok,
         scenario_ok,
         len(verdicts),
         ticket_state,
@@ -1087,6 +1155,37 @@ async def measure_agent(
     )
 
 
+def _contact_ok(
+    answer: dict[str, JsonValue], case: AgentCase, vehicle: Vehicle, manuals: IndexedManualPages
+) -> bool:
+    contact = answer.get("manufacturer_contact")
+    if contact is None:
+        return case.contact is None
+    if answer.get("status") not in ("not_found", "conflict") or not isinstance(contact, dict):
+        return False
+    citation, quote = contact.get("citation"), contact.get("quote")
+    citations = answer.get("citations")
+    if (
+        not isinstance(citations, list)
+        or not isinstance(citation, dict)
+        or citation not in citations
+        or not isinstance(quote, str)
+        or not quote
+        or not contact.get("organization")
+    ):
+        return False
+    doc_id, page, chunk_id = (citation.get(key) for key in ("doc_id", "pdf_page", "chunk_id"))
+    return (
+        isinstance(doc_id, str)
+        and isinstance(page, int)
+        and (case.contact is None or case.contact == (doc_id, page, chunk_id))
+        and any(
+            item.chunk_id == chunk_id and quote in " ".join(item.text.split())
+            for item in manuals.read_page(doc_id, page, vehicle.engine_model)
+        )
+    )
+
+
 def _operation_ok(
     vehicle: Vehicle,
     manuals: IndexedManualPages,
@@ -1096,6 +1195,9 @@ def _operation_ok(
     citations = answer.get("citations")
     if not isinstance(citations, list):
         return False
+    contact = answer.get("manufacturer_contact")
+    if isinstance(contact, dict):
+        citations = [ref for ref in citations if ref != contact.get("citation")]
     sources = []
     for ref in citations:
         if not isinstance(ref, dict):
@@ -1118,16 +1220,14 @@ def _operation_ok(
     if blocks[0] == "Помощник работает в упрощённом режиме.":
         blocks.pop(0)
     if answer.get("refusal_reason"):
-        return not sources and blocks == [
-            "Данных недостаточно, чтобы разрешить перегон. Решение принимает главный механик."
-        ]
-    if (
-        len(blocks) < 2
-        or blocks[-1] != "Решение о способе перемещения принимает главный механик."
-    ):
+        if not blocks or blocks.pop(0) != OPERATION_NEXT_STEP:
+            return False
+        if not blocks:
+            return not sources
+    if not blocks or not sources:
         return False
     quotes = []
-    for block in blocks[:-1]:
+    for block in blocks:
         match = re.fullmatch(r"«([^«»]+)»", block)
         if match is None:
             return False
@@ -1196,6 +1296,8 @@ def _agent_metrics(results: list[AgentMeasurement]) -> dict[str, int | float | s
                 "engine_sources_ok",
                 "expected_refs_ok",
                 "verifier_clean",
+                "no_referral",
+                "contact_ok",
                 "scenario_ok",
             )
         },
@@ -1293,7 +1395,7 @@ def write_agent_reports(
         (
             "Held-out зафиксирован в `54ddead`. Все расхождения включены в результаты замера."
             if dataset == "heldout"
-            else "Код выхода определяется обязательными сценариями. Перефразировки golden оцениваются отдельной метрикой."
+            else "Код выхода учитывает обязательные сценарии и отсутствие переадресации во всех ответах. Перефразировки golden оцениваются отдельно."
         ),
         f"Пороги BM25 — {policy.min_bm25_score}, cosine — {policy.min_cosine_similarity}.",
         "",
@@ -1309,10 +1411,10 @@ def write_agent_reports(
         ),
         "",
         (
-            "| Группа | Без ошибки | Вид | Отказ | Факты | Двигатель | Страницы | Верификатор |"
+            "| Группа | Без ошибки | Вид | Отказ | Факты | Двигатель | Страницы | Верификатор | Без переадресации | Контакт |"
             " Сценарий | Среднее, мс | P95, мс | Известная стоимость, USD |"
         ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for group, counts in metrics.items():
         total = counts["turns"]
@@ -1320,7 +1422,8 @@ def write_agent_reports(
             f"| {group} | {counts['without_error']}/{total} | {counts['kind_ok']}/{total} | "
             f"{counts['refusal_ok']}/{total} | {counts['facts_found']}/{counts['facts']} | "
             f"{counts['engine_sources_ok']}/{total} | {counts['expected_refs_ok']}/{total} | "
-            f"{counts['verifier_clean']}/{total} | {counts['scenario_ok']}/{total} | "
+            f"{counts['verifier_clean']}/{total} | {counts['no_referral']}/{total} | "
+            f"{counts['contact_ok']}/{total} | {counts['scenario_ok']}/{total} | "
             f"{counts['mean_ms']} | {counts['p95_ms']} | {counts['cost_usd_known']} |"
         )
     for result in results:
@@ -1343,6 +1446,8 @@ def write_agent_reports(
         if missing := [fact for fact, ok in result.facts.items() if not ok]:
             lines.append(f"Не найдены факты — {', '.join(missing)}.")
         for check, ok in (
+            ("Ответ без переадресации", result.no_referral),
+            ("Цитата контакта производителя", result.contact_ok),
             ("Ремонтная операция, деталь и страница заявки", result.draft_content_ok),
             ("Решение об эксплуатации", result.operation_ok),
             ("Связь с историей", result.history_ok),
@@ -1366,6 +1471,11 @@ def write_agent_reports(
                 if isinstance(operations, list):
                     lines.append("Работы в заявке — " + " / ".join(map(str, operations)))
             if event["event"] == "answer" and event["citations"]:
+                contact = event.get("manufacturer_contact")
+                if isinstance(contact, dict):
+                    lines.append(
+                        f"Контакт производителя — {contact['organization']}. «{contact['quote']}»"
+                    )
                 citations = (
                     {
                         f"`{ref['doc_id']}` PDF {ref['pdf_page']}"
@@ -1437,7 +1547,7 @@ def main() -> int:
             write_agent_reports(config, measurements, elapsed_ms, args.phase, dataset)
             return (
                 0
-                if all(
+                if all(result.no_referral for result in measurements) and all(
                     result.scenario_ok
                     for result in measurements
                     if result.case.required

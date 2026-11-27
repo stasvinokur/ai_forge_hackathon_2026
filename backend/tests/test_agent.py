@@ -899,7 +899,7 @@ async def test_c2_drive_question(
         json.loads(llm.tool_messages()[-1])[0]["source_mode"] == "стендовые испытания"
     )
     assert answer["kind"] == "direct" and answer["citations"] == []
-    assert "Решение принимает главный механик" in str(answer["sections"])
+    assert "Зафиксируйте показания приборов на стоянке" in str(answer["sections"])
     assert answer["refusal_reason"] == "insufficient_data"
 
 
@@ -942,11 +942,13 @@ async def test_oil_alarm_threshold_does_not_become_driving_instruction(
     assert isinstance(sections, dict)
     body = sections["answer"]
     assert isinstance(body, str)
-    quote, decision = body.split("\n\n")
+    action, quote = body.split("\n\n")
+    assert "В руководстве нет разрешения на перегон" in action
+    assert answer["status"] == "not_found"
     source = pages.read_page("yamz536_re", 158, "ЯМЗ-536")[0]
     assert quote.startswith("«") and quote.endswith("»")
     assert quote[1:-1] in " ".join(source.text.split()) and "60-80 кПа" in quote
-    assert "главный механик" in decision and "останов" not in body
+    assert "главный механик" not in body and "останов" not in body
     assert isinstance(answer["citations"], list) and answer["citations"] == [
         {
             "chunk_id": source.chunk_id,
@@ -1345,8 +1347,7 @@ async def test_valve_adjustment_conditions_show_all_three_indexed_sources(
     ]
     assert all(isinstance(row, dict) and row["unit"] == "" for row in rows)
     message = str(answer["sections"])
-    assert "специалиста или производителя для вашей модификации ДВС" in message
-    assert "рекомендуем регулировать зазоры на холодном двигателе" in message
+    assert "Для регулировки выберите холодный двигатель" in message
     assert "само по себе не подтверждает, что двигатель остыл" in message
 
 
@@ -1657,6 +1658,46 @@ async def test_relevance_threshold_uses_raw_scores_only(
         for item in (() if empty_search else ranked[:3])
     ]
     assert len(search.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unstructured_refusal",
+    [
+        None,
+        "Обратитесь в авторизованный сервис.",
+        "В руководстве по двигателю ЯМЗ-236М2 такой информации нет: этот щуп не описан.",
+        "В руководствах нет ни описания щупа, ни порядка его настройки.",
+    ],
+)
+async def test_refusal_uses_a_grounded_inspection_without_referral(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, unstructured_refusal: str | None
+) -> None:
+    inspection = "Проверьте уровень масла в картере двигателя."
+    chunk = pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")[0].model_copy(
+        update={"text": inspection}
+    )
+    final = (
+        _call(
+            "final_answer",
+            kind="direct",
+            sections={},
+            evidence_ids=[],
+            refusal_reason="Недостаточно сведений.",
+        )
+        if unstructured_refusal is None
+        else _direct_final(unstructured_refusal, chunk.chunk_id)
+    )
+    llm = ScriptedLLM(_call("search_manual", query="проверка уровня масла в картере"), final)
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch(chunk)),
+        "Как проверить уровень масла в картере с электронным щупом?",
+    )
+    answer = _data(events, "answer")
+    assert answer["status"] == "not_found"
+    assert f"«{inspection}»" in str(answer["sections"])
+    assert "сервис" not in str(answer["sections"])
+    assert chunk.chunk_id in str(answer["citations"])
 
 
 @pytest.mark.asyncio

@@ -214,7 +214,7 @@ def test_chat_daily_quota(
     assert rejected.headers["retry-after"] == "3"
     assert rejected.headers["cache-control"] == "private, no-store"
     assert rejected.json() == {
-        "detail": "Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику."
+        "detail": "Дневной лимит вопросов исчерпан. Попробуйте завтра."
     }
     assert calls == [login]
 
@@ -1644,7 +1644,7 @@ def test_kit_keeps_llm_parts_first_and_preserves_a_shared_reference(
     assert json.loads(request.content)["spare_parts"] == [stud]
 
 
-def test_c2_cold_start_reads_check_and_defers_to_chief_mechanic(
+def test_c2_cold_start_reads_check_and_suggests_safe_action(
     client: TestClient,
     workshop: Workshop,
 ) -> None:
@@ -1657,7 +1657,7 @@ def test_c2_cold_start_reads_check_and_defers_to_chief_mechanic(
     answer = events["answer"]
     assert answer["kind"] == "direct"
     assert answer["citations"] == [] and answer["refusal_reason"] == "insufficient_data"
-    assert "главный механик" in answer["sections"]["answer"]
+    assert "Зафиксируйте показания приборов на стоянке" in answer["sections"]["answer"]
     messages = client.get(
         f"/api/chat/{VEHICLE}/messages", params={"session_id": SESSION}
     ).json()
@@ -1870,12 +1870,36 @@ def test_norm_conflict_survives_chat_persistence(client: TestClient) -> None:
         in answer["sections"]["answer"]
     )
     assert all(row["condition"] for row in answer["norms_conflict"])
-    assert {ref["pdf_page"] for ref in answer["citations"]} == {56, 248, 286, 68}
+    assert "43–47 кгс·м" in answer["sections"]["answer"]
+    assert {ref["pdf_page"] for ref in answer["citations"]} == {2, 56, 248, 286, 68}
+    contact = answer["manufacturer_contact"]
+    assert contact["citation"] in answer["citations"]
+    assert "Инженерно-конструкторский центр" in contact["quote"]
     assert answer["status"] == "conflict" and answer["nearest"] == []
     messages = client.get(
         f"/api/chat/{VEHICLE}/messages", params={"session_id": SESSION}
     )
     assert messages.json()[-1]["answer"] == answer
+
+
+@requires_manual_index
+def test_manufacturer_email_survives_not_found_history(
+    client: TestClient, workshop: Workshop
+) -> None:
+    vehicle_id, session_id = "B332BP98", "S-0158"
+    workshop.llm.steps.append(
+        (_call("final_answer", kind="direct", sections={}, evidence_ids=[],
+               refusal_reason="Сведения отсутствуют."),)
+    )
+    answer = dict(_chat(client, vehicle_id=vehicle_id, session_id=session_id,
+                        message="Как настроить передачу кодов по Bluetooth?"))["answer"]
+    assert answer["status"] == "not_found"
+    contact = answer["manufacturer_contact"]
+    assert "@sollersauto.com" in contact["quote"]
+    assert contact["citation"] == answer["citations"][0]
+    assert contact["citation"]["chunk_id"] == "zmz409_rk:002:01"
+    response = client.get(f"/api/chat/{vehicle_id}/messages", params={"session_id": session_id})
+    assert response.json()[-1]["answer"] == answer
 
 
 def test_nearest_round_trips_and_legacy_answer_gets_defaults(
@@ -1993,9 +2017,9 @@ def test_c1_c2_c3_with_connection_failure(
 
     c2 = dict(_chat(client, message="Можно ли своим ходом?"))
     assert c2["answer"]["kind"] == "direct" and "verdict" not in c2
-    assert c2["answer"]["citations"] == []
+    assert c2["answer"]["citations"] == [c2["answer"]["manufacturer_contact"]["citation"]]
     assert c2["answer"]["refusal_reason"] == "insufficient_data"
-    assert "главный механик" in c2["answer"]["sections"]["answer"]
+    assert "Зафиксируйте показания приборов на стоянке" in c2["answer"]["sections"]["answer"]
 
     c3 = dict(
         _chat(client, vehicle_id="H142OX78", session_id="S-0113", draft_requested=True)
