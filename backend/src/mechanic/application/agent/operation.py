@@ -110,6 +110,7 @@ class OperationRule(NamedTuple):
     doc_id: str
     pages: tuple[int, ...]
     quote: str
+    answers_operation: bool = True
 
 
 _YAMZ236_TOWING = OperationRule(
@@ -124,6 +125,7 @@ _OIL_PRESSURE = {
         (158,),
         "Система управления двигателем включает сигнал аварийного давления масла при "
         "давлении в системе смазки 60-80 кПа (0,61 - 0,81 кгс/см²).",
+        answers_operation=False,
     ),
 }
 _ZMZ409_OIL_PRESSURE = OperationRule(

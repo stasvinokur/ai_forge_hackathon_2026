@@ -18,6 +18,7 @@ from .operation import (
     split_statements,
     unsupported_release_prohibition,
 )
+from .refusal import REFERRAL
 from .source_terms import WORD, term_keys
 from .tools import FinalAnswerArgs
 
@@ -69,6 +70,11 @@ _GENERIC_TERMS = term_keys(
 _EXCERPT_LIMIT = 160
 SIMPLIFIED_STEP_LIMIT = 300
 SIMPLIFIED_STEP_COUNT = 3
+_SAFE_INSPECTION = re.compile(
+    r"^(?:осмотр(?:ите|еть)\s+наружн\w*|провер(?:ьте|ить)\s+"
+    r"(?:уровень масла|маркировку|герметичность соединений))\b",
+    re.IGNORECASE,
+)
 
 
 class _Part(NamedTuple):
@@ -94,6 +100,7 @@ def operation_excerpts(
     evidence: Iterable[Evidence],
     *,
     question: str,
+    inspection_only: bool = False,
 ) -> tuple[tuple[Evidence, str], ...]:
     generic = _GENERIC_TERMS | term_keys(
         "какие какой сколько этот вопрос можно нужно показать инструкция шум низкое "
@@ -110,6 +117,10 @@ def operation_excerpts(
             if not quote or len(quote) > SIMPLIFIED_STEP_LIMIT or quote in seen:
                 continue
             if unsupported_release_prohibition(quote, (item,)):
+                continue
+            if REFERRAL.search(quote) or (
+                inspection_only and not _SAFE_INSPECTION.match(quote)
+            ):
                 continue
             keys = term_keys(quote)
             relevance = len(keys & questions)
@@ -342,6 +353,11 @@ def check_sections(
         if value is None:
             continue
         sentences = split_statements(value)
+        if any(REFERRAL.search(sentence) for sentence in sentences):
+            sentences = [sentence for sentence in sentences if not REFERRAL.search(sentence)]
+            value = "\n".join(sentences)
+            if not value:
+                continue
         allowed = [
             sentence
             for sentence in sentences

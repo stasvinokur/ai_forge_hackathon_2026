@@ -22,6 +22,7 @@ from mechanic.application.knowledge import (
     FaultTerms,
     KnowledgeSearchPort,
     ManualPagePort,
+    ManufacturerContact,
 )
 from mechanic.application.parts import DraftPart, DraftParts, find_part
 from mechanic.application.ports import (
@@ -74,7 +75,11 @@ from mechanic.domain.rules.ticket_policy import (
     supported_spare_parts,
     ticket_availability,
 )
-from mechanic.domain.rules.triage import TriageThresholds, assess_verdict
+from mechanic.domain.rules.triage import (
+    RERECORD_RECOMMENDATION,
+    TriageThresholds,
+    assess_verdict,
+)
 from mechanic.domain.rules.verifier import verify_answer
 
 from .answer_sections import (
@@ -114,9 +119,11 @@ from .refusal import (
     INSUFFICIENT_DATA,
     LOW_RELEVANCE,
     OPERATION_DATA_MISSING,
+    REFERRAL,
     ComponentAnswer,
     Refusal,
     RefusalPolicy,
+    reports_missing_information,
 )
 from .tools import (
     DIRECT_FINAL_ANSWER,
@@ -245,6 +252,7 @@ class Agent:
         thresholds: TriageThresholds,
         urgency_rules: UrgencyPolicy,
         norms: Sequence[Norm | ProcedureCondition] = (),
+        manufacturer_contacts: Mapping[str, ManufacturerContact] | None = None,
         parts_kits: PartsKits | None = None,
         refusal_policy: RefusalPolicy | None = None,
         parts_search: PartsSearchPort | None = None,
@@ -265,6 +273,7 @@ class Agent:
         self._procedure_conditions = tuple(
             norm for norm in norms if isinstance(norm, ProcedureCondition)
         )
+        self._manufacturer_contacts = manufacturer_contacts or {}
         self._parts_kits = parts_kits or {}
         self._refusal_policy = refusal_policy or RefusalPolicy()
         self._parts_search = parts_search
@@ -350,11 +359,56 @@ class Agent:
             return event
         sections = event.data["sections"]
         assert isinstance(sections, dict)
-        if refusal := self._numeric_engine_refusal(turn, answer_text(sections)):
+        text = answer_text(sections)
+        if REFERRAL.search(text):
+            event = self._refusal_answer(turn, INSUFFICIENT_DATA)
+        elif refusal := self._numeric_engine_refusal(turn, text):
             event = self._refusal_answer(turn, refusal)
         else:
             event = _with_parts_context(turn, event)
-        return _with_answer_status(turn, event)
+        event = _with_answer_status(turn, event)
+        if (
+            turn.diagnostic
+            and turn.check is not None
+            and turn.check.verdict.rerecord_recommended
+        ):
+            sections = event.data["sections"]
+            assert isinstance(sections, dict)
+            key = "observations" if event.data["kind"] == "diagnostic" else "answer"
+            existing = str(sections.get(key, ""))
+            sections[key] = "\n\n".join(
+                filter(None, (RERECORD_RECOMMENDATION, existing))
+            )
+        if event.data["status"] in (AnswerStatus.NOT_FOUND, AnswerStatus.CONFLICT):
+            contact = self.manufacturer_contact(turn.context.engine)
+            if contact is not None:
+                citations = event.data["citations"]
+                assert isinstance(citations, list)
+                citation = contact["citation"]
+                if citation not in citations:
+                    citations.append(citation)
+                event.data["manufacturer_contact"] = contact
+        return event
+
+    def manufacturer_contact(self, engine: str) -> dict[str, JsonValue] | None:
+        allowed_docs = self._manuals_by_engine.get(engine, frozenset())
+        for doc_id, contact in self._manufacturer_contacts.items():
+            if doc_id not in allowed_docs:
+                continue
+            for item in self._page_evidence(engine, doc_id, contact.page):
+                if item.chunk_id != contact.chunk_id:
+                    continue
+                excerpt = source_quote(item, contact.quote)
+                if excerpt is None:
+                    continue
+                return {
+                    "organization": contact.organization,
+                    "quote": " ".join(excerpt.split()),
+                    "citation": evidence_citations(
+                        (item.model_copy(update={"pdf_pages": (contact.page,)}),)
+                    )[0],
+                }
+        return None
 
     async def _run(
         self,
@@ -714,7 +768,9 @@ class Agent:
         diagnosis, verdict = check.diagnosis, check.verdict
         turn.check = check
         data = _diagnosis_for_prompt(diagnosis)
-        data["verdict"] = verdict.model_dump(mode="json")
+        data["verdict"] = verdict.model_dump(exclude={"rerecord_recommended"}, mode="json")
+        if verdict.rerecord_recommended:
+            data["next_action"] = RERECORD_RECOMMENDATION
         data["inspection_confirmed"] = turn.inspection_confirmed
         turn.diagnosis_data = data
         events = self._check_events(turn, check) if announce else ()
@@ -725,6 +781,7 @@ class Agent:
         if turn.diagnostic and (
             verdict.color == VerdictColor.GREY
             or block_reason == TicketBlockReason.INSPECTION_REQUIRED
+            or (turn.explicit_diagnosis and verdict.rerecord_recommended)
         ):
             answer = _answer_event(
                 FinalAnswerArgs(
@@ -849,10 +906,13 @@ class Agent:
             for doc_id, pdf_page in refs
             for item in self._page_evidence(engine, doc_id, pdf_page)
         ]
-        conflicts = norm_conflicts(sourced_norms(norms, sources))
+        entries = tuple(sourced_norms(norms, sources))
+        conflicts = norm_conflicts(entries)
         if not conflicts:
             return None
-        return _with_conflicts(_direct_answer(conflict_text(conflicts[0])), conflicts)
+        return _with_conflicts(
+            _direct_answer(conflict_text(conflicts[0], entries)), conflicts
+        )
 
     def _procedure_conflict(self, turn: _Turn, question: str) -> AgentEvent | None:
         parameter = requested_procedure_parameter(question)
@@ -879,6 +939,7 @@ class Agent:
         diagnosis = turn.diagnosis or context.session
         messages = []
         sources: dict[str, Evidence] = {}
+        has_decision = False
         allowed_docs = self._manuals_by_engine[context.engine]
         rules = operation_rules(context.engine, question, None) or operation_rules(
             context.engine, question, diagnosis
@@ -906,10 +967,13 @@ class Agent:
             ):
                 messages.append(f"«{quote}»")
                 sources.update(evidence)
+                has_decision |= rule.answers_operation
         if not sources:
             return self._refusal_answer(turn, OPERATION_DATA_MISSING)
-        messages.append("Решение о способе перемещения принимает главный механик.")
-        return _direct_answer("\n\n".join(messages), tuple(sources.values()))
+        refusal = None if has_decision else OPERATION_DATA_MISSING
+        if refusal is not None:
+            messages.insert(0, refusal.message)
+        return _direct_answer("\n\n".join(messages), tuple(sources.values()), refusal=refusal)
 
     async def _search(self, turn: _Turn, query: str) -> _ToolResult:
         engine = turn.context.engine
@@ -1416,7 +1480,10 @@ class Agent:
             refusal = OPERATION_DATA_MISSING
         elif turn.low_relevance and not turn.evidence:
             refusal = LOW_RELEVANCE
-        if answer.refusal_reason is not None:
+        if answer.refusal_reason is not None or (
+            answer.kind == "direct"
+            and reports_missing_information(answer.sections.answer or "")
+        ):
             if turn.explicit_diagnosis and turn.check is not None:
                 async for event in self._fallback(turn, turn.question):
                     yield event
@@ -1531,7 +1598,11 @@ class Agent:
             and answer.kind == "direct"
             and not answer.evidence_ids
         )
-        if answer.refusal_reason is not None or not verification.sections:
+        if (
+            answer.refusal_reason is not None
+            or (answer.kind == "direct" and reports_missing_information(answer.sections.answer or ""))
+            or not verification.sections
+        ):
             yield self._refusal_answer(turn, refusal)
             return
         if not verification.evidence and not history_answer:
@@ -1550,9 +1621,10 @@ class Agent:
             parameter = requested_bearing_parameter(turn.question)
             norms = [norm for norm in norms if norm.parameter == parameter]
         cited = {item.chunk_id for item in verification.evidence}
+        sourced = tuple(sourced_norms(norms, turn.evidence.values()))
         conflicts = tuple(
             entries
-            for entries in norm_conflicts(sourced_norms(norms, turn.evidence.values()))
+            for entries in norm_conflicts(sourced)
             if any(entry.source.chunk_id in cited for entry in entries)
         )
         if conflicts:
@@ -1562,7 +1634,7 @@ class Agent:
             parts = (
                 [str(displayed[key])] if key != "answer" and key in displayed else []
             )
-            parts.extend(conflict_text(entries) for entries in conflicts)
+            parts.extend(conflict_text(conflict, sourced) for conflict in conflicts)
             displayed[key] = "\n\n".join(parts)
             event = _with_conflicts(event, conflicts)
         if trace:
@@ -1570,6 +1642,20 @@ class Agent:
         yield event
 
     def _refusal_answer(self, turn: _Turn, refusal: Refusal) -> AgentEvent:
+        if refusal in (INSUFFICIENT_DATA, LOW_RELEVANCE):
+            for item, quote in operation_excerpts(
+                turn.evidence.values(), question=turn.question, inspection_only=True
+            ):
+                quote = " ".join(quote.split())
+                if verify_answer(
+                    quote, cited_chunk_ids=(item.chunk_id,), evidence=(item,)
+                ).ok:
+                    return _direct_answer(
+                        "В руководстве нет ответа на этот вопрос. "
+                        f"Для осмотра следуйте указанию из руководства. «{quote}»",
+                        (item,),
+                        refusal=refusal,
+                    )
         evidence: tuple[Evidence, ...] = ()
         if refusal.reference is not None:
             ref = refusal.reference
@@ -1660,8 +1746,10 @@ def _nearest_fragments(evidence: Sequence[Evidence]) -> list[JsonValue]:
     for item in evidence:
         excerpt = item.text[:160]
         # Выдержка остаётся дословной в SSE и после маскирования истории.
-        if not mask_sensitive_text(item.text).startswith(excerpt) or (
-            mask_sensitive_text(excerpt) != excerpt
+        if (
+            REFERRAL.search(excerpt)
+            or not mask_sensitive_text(item.text).startswith(excerpt)
+            or mask_sensitive_text(excerpt) != excerpt
         ):
             continue
         nearest.append(

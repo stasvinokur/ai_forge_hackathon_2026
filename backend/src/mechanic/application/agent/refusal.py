@@ -16,6 +16,33 @@ from mechanic.domain.rules.applicability import (
 from mechanic.domain.rules.numbers import extract_quantities
 
 FAULT_CODE = re.compile(r"(?<!\w)F(?:0[1-9]|1[0-4])(?!\w)", re.IGNORECASE)
+REFERRAL = re.compile(
+    r"\bспециалист\w*\b|\bглавн\w*\s+механик\w*\b|"
+    r"\b(?:в|через)\s+(?:(?:специализированн\w*|авторизованн\w*|официальн\w*)\s+)+"
+    r"(?:мастерск\w*|сервис\w*|дилер\w*)\b|"
+    r"\b(?:обрат\w*|переда\w*|проконсульт\w*|соглас\w*|свяж\w*|"
+    r"уточн\w*|доверь\w*|посет\w*|направ\w*|отвез\w*|достав\w*|"
+    r"приглас\w*)\b[^.!?\n]{0,100}"
+    r"\b(?:(?:авто)?сервис\w*|сто|дилер\w*|мастер\w*|эксперт\w*|"
+    r"профессионал\w*|механик\w*|производител\w*|изготовител\w*|"
+    r"техподдержк\w*|служб\w*\s+(?:технической\s+)?поддержки)\b",
+    re.IGNORECASE,
+)
+_MANUAL = r"(?:в\s+(?:(?:этом|данном|предоставленном|найденном)\s+)?руководств\w*)"
+_MISSING = r"(?:нет|не\s+(?:найден\w*|нашл\w*|указан\w*|приведен\w*|приведён\w*))"
+_INFORMATION = r"(?:ответ\w*|информаци\w*|сведени\w*|данн\w*|указани\w*|инструкци\w*)"
+_PROCEDURE = r"(?:процедур\w*|порядок|настройк\w*|способ\w*|методик\w*)"
+_MANUAL_GAP = re.compile(
+    rf"\b{_MANUAL}\b[^.!?\n]{{0,100}}"
+    rf"(?:\b{_MISSING}\s+(?:(?:так\w*|эт\w*|точн\w*|конкретн\w*|явн\w*)\s+){{0,2}}"
+    rf"{_INFORMATION}\b|\b{_INFORMATION}\s+{_MISSING}\b)|"
+    rf"\b{_INFORMATION}\b[^.!?\n]{{0,75}}\b{_MISSING}\s+{_MANUAL}\b|"
+    rf"\b{_MANUAL}\b[^.!?\n]{{0,100}}\bнет\s+ни\b|"
+    rf"\b{_MANUAL}\b[^.!?\n]{{0,100}}\bне\s+описан\w*\s+{_PROCEDURE}\b|"
+    rf"\b{_PROCEDURE}\b[^.!?\n]{{0,75}}\bне\s+описан\w*\s+{_MANUAL}\b|"
+    r"\bруководство\s+не\s+содержит\s+(?:сведений|информации|ответа|инструкции)\b",
+    re.IGNORECASE,
+)
 _DASH = r"[-‐‑–—]"
 _ENGINE_ALIASES = {
     "ямз": "ямз",
@@ -125,6 +152,11 @@ class Refusal:
     reference: ManualPage | None = None
 
 
+def reports_missing_information(text: str) -> bool:
+    first_statement = re.split(r"(?<=[.!?])\s+|\n", text.strip(), maxsplit=1)[0]
+    return _MANUAL_GAP.search(first_statement) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class ComponentAnswer:
     message: str
@@ -132,15 +164,22 @@ class ComponentAnswer:
 
 
 INSUFFICIENT_DATA = Refusal(
-    "insufficient_data", "Данных недостаточно. Проведите осмотр и дефектовку узла."
+    "insufficient_data",
+    "В руководстве нет ответа на этот вопрос. "
+    "Сверьте модель двигателя с карточкой машины. "
+    "Сфотографируйте маркировку узла и зафиксируйте наблюдаемый симптом.",
 )
 LOW_RELEVANCE = Refusal(
     "low_relevance",
-    "В руководстве не нашлось достаточно подходящих сведений. Проведите осмотр и дефектовку узла.",
+    INSUFFICIENT_DATA.message,
+)
+OPERATION_NEXT_STEP = (
+    "В руководстве нет разрешения на перегон в этих условиях. "
+    "Зафиксируйте показания приборов на стоянке и проверьте условия буксировки по руководству."
 )
 OPERATION_DATA_MISSING = Refusal(
     "insufficient_data",
-    "Данных недостаточно, чтобы разрешить перегон. Решение принимает главный механик.",
+    OPERATION_NEXT_STEP,
 )
 
 

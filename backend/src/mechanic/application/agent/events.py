@@ -55,7 +55,7 @@ class AgentEvent:
     tool_started: {tool}. Выдаётся перед вызовом инструмента.
     verdict: {vehicle_id, session_id, status, anomaly_type, anomaly_title,
         anomaly_score, confidence, signal_quality, color, reasons, references,
-        inspection_confirmed}.
+        inspection_confirmed, rerecord_recommended}.
         references содержит ссылки вида {doc_id, page} из правил применимости.
         Выдаётся сразу после проверки, до продолжения разговора с моделью.
     injection_warning: {message}. Выдаётся следом за verdict при срабатывании щита ML.
@@ -68,6 +68,8 @@ class AgentEvent:
         равен null либо коду причины отказа. При разночтении нормативов
         norms_conflict содержит строки {value, unit, designation, pdf_page, condition}.
         При not_found nearest содержит до трёх строк {designation, pdf_page, doc_id, excerpt}.
+        При not_found и conflict manufacturer_contact содержит {organization, quote, citation},
+        если в руководстве указан адрес для обращений. Ссылка входит в citations.
         При недоступности поиска parts_search_notice содержит сообщение для механика.
     ticket_draft: {draft_id, payload, state}. payload соответствует TicketRequest.
         cited_evidence хранит фрагменты для проверки заявки перед отправкой и

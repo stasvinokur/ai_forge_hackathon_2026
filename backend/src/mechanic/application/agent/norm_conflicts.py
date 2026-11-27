@@ -216,18 +216,47 @@ def norm_conflicts(
     )
 
 
-def conflict_text(entries: tuple[SourcedNorm, ...] | tuple[SourcedCondition, ...]) -> str:
+def conflict_text(
+    entries: tuple[SourcedNorm, ...] | tuple[SourcedCondition, ...],
+    norms: Sequence[SourcedNorm] = (),
+) -> str:
     first = entries[0]
     if isinstance(first, SourcedCondition):
         prefix = "РЭ и РК расходятся в условиях регулировки тепловых зазоров клапанов после остановки двигателя."
         suffix = (
-            "Уточните применимое условие у специалиста или производителя для вашей модификации ДВС. "
-            "До уточнения рекомендуем регулировать зазоры на холодном двигателе. "
+            "Для регулировки выберите холодный двигатель. "
             "Указанное в РК время ожидания само по себе не подтверждает, что двигатель остыл."
         )
     else:
         prefix = f"В руководствах расходятся значения параметра «{first.norm.parameter}»."
-        suffix = "Перед работой согласуйте с главным механиком, какой раздел применим к вашей операции."
+        suffix = (
+            "Сверьте маркировку двигателя и этап работ с условиями в таблице. "
+            "Отложите работу, пока применимое значение не подтверждено."
+        )
+        if (
+            first.norm.parameter == _MAIN_BOLTS
+            and first.norm.engine == "ЯМЗ-236М2"
+            and {entry.value for entry in entries if isinstance(entry, SourcedNorm)}
+            == {"421–461", "430–470"}
+            and {("yamz236_rk", 56), ("yamz236_rk", 286), ("yamz236_re", 68)} <= {
+                (entry.norm.ref.doc_id, entry.norm.ref.page)
+                for entry in entries if isinstance(entry, SourcedNorm)
+            }
+            and any(
+                entry.norm.parameter == _MAIN_BOLTS
+                and entry.norm.unit == "кгс·м"
+                and entry.value == "43–47"
+                and any(entry.source == row.source for row in entries)
+                for entry in norms
+            )
+        ):
+            suffix = (
+                "Расхождение связано с пересчётом единиц. При коэффициенте ×9,81 в РК "
+                "приведено 421–461 Н·м с округлением нижней границы вниз. "
+                "При округлении коэффициента до ×10 в таблицах РК и РЭ получается 430–470 Н·м.\n\n"
+                "Для вертикальных болтов используйте 43–47 кгс·м по руководству "
+                "(РК, стр. 56 и 286, РЭ, стр. 68)."
+            )
     rows = [
         "| Значение | Документ | Страница PDF | Условие |",
         "| --- | --- | --- | --- |",
