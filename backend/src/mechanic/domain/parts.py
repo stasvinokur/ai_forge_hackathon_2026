@@ -29,6 +29,14 @@ class PartDetails(BaseModel, frozen=True):
     pdf_page: PdfPage
 
 
+class KitRepair(BaseModel, extra="forbid", frozen=True):
+    doc_id: NonEmptyText
+    pdf_page: PdfPage
+    chunk_id: NonEmptyText
+    quote: NonEmptyText
+    operation: NonEmptyText
+
+
 class KitPart(PartDetails, extra="forbid", frozen=True):
     name: NonEmptyText
     chunk_id: NonEmptyText
@@ -36,6 +44,7 @@ class KitPart(PartDetails, extra="forbid", frozen=True):
     category: NonEmptyText | None = None
     condition: NonEmptyText | None = None
     preselect: StrictBool = True
+    repair: KitRepair | None = None
 
     @property
     def is_repair_kit(self) -> bool:

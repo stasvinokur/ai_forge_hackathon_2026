@@ -1,6 +1,9 @@
 """Маскирование чувствительных значений в текстах переписки."""
 
 import re
+from collections.abc import Iterable
+
+from pydantic import JsonValue
 
 _MASK = "[скрыто]"
 _LABELED_VALUE = re.compile(
@@ -33,3 +36,50 @@ _SENSITIVE = re.compile(
 def mask_sensitive_text(text: str) -> str:
     labeled = _LABELED_VALUE.sub(r"\g<label>" + _MASK, text)
     return _SENSITIVE.sub(_MASK, labeled)
+
+
+_SECRET_KEY = re.compile(
+    r"(?:^|_)(?:password|passwd|token|secret|api[_-]?key|authorization|cookie|пароль|токен)(?:$|_)",
+    re.IGNORECASE,
+)
+_JSON_CREDENTIAL = re.compile(
+    r"""(?P<label>["'](?:[\w-]+[_-])?(?:password|passwd|token|secret|api[_-]?key|authorization|cookie|пароль|токен)["']\s*:\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*')""",
+    re.IGNORECASE,
+)
+_BEARER = re.compile(r"\bBearer\s+[\w./+=-]+", re.IGNORECASE)
+
+
+class JournalRedactor:
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        variants = {secret for secret in secrets if secret}
+        self._secrets = (
+            re.compile(
+                "|".join(
+                    re.escape(value)
+                    for value in sorted(variants, key=len, reverse=True)
+                )
+            )
+            if variants
+            else None
+        )
+
+    def text(self, text: str) -> str:
+        text = text.encode("utf-8", errors="replace").decode("utf-8")
+        if self._secrets is not None:
+            text = self._secrets.sub(_MASK, text)
+        text = _JSON_CREDENTIAL.sub(r'\g<label>"[скрыто]"', text)
+        return mask_sensitive_text(_BEARER.sub("Bearer " + _MASK, text))
+
+    def value(self, value: JsonValue) -> JsonValue:
+        if isinstance(value, dict):
+            return {
+                (
+                    self._secrets.sub(_MASK, key) if self._secrets is not None else key
+                ): _MASK
+                if _SECRET_KEY.search(key.replace("-", "_"))
+                else self.value(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [self.value(item) for item in value]
+        return self.text(value) if isinstance(value, str) else value

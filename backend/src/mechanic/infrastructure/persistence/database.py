@@ -171,6 +171,101 @@ _MIGRATIONS = (
         )
         """,
     ),
+    (
+        """
+        CREATE TABLE users_v10 (
+            login TEXT PRIMARY KEY NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('mechanic', 'chief', 'admin')),
+            password_hash TEXT NOT NULL,
+            disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
+        )
+        """,
+        "INSERT INTO users_v10 SELECT login, role, password_hash, disabled FROM users",
+        """
+        CREATE TABLE consents_v10 (
+            login TEXT PRIMARY KEY NOT NULL REFERENCES users_v10 (login),
+            accepted_at TEXT NOT NULL
+        )
+        """,
+        "INSERT INTO consents_v10 SELECT login, accepted_at FROM consents",
+        """
+        CREATE TABLE question_quota_v10 (
+            login TEXT NOT NULL REFERENCES users_v10 (login),
+            day TEXT NOT NULL,
+            count INTEGER NOT NULL CHECK (count > 0),
+            PRIMARY KEY (login, day)
+        )
+        """,
+        "INSERT INTO question_quota_v10 SELECT login, day, count FROM question_quota",
+        "DROP TABLE consents",
+        "DROP TABLE question_quota",
+        "DROP TABLE users",
+        "ALTER TABLE users_v10 RENAME TO users",
+        "ALTER TABLE consents_v10 RENAME TO consents",
+        "ALTER TABLE question_quota_v10 RENAME TO question_quota",
+        """
+        CREATE TABLE agent_turn_traces (
+            audit_id INTEGER PRIMARY KEY REFERENCES audit_log (id),
+            trace TEXT NOT NULL CHECK (json_valid(trace))
+        )
+        """,
+        """
+        CREATE TABLE admin_signal_resolutions (
+            audit_id INTEGER NOT NULL REFERENCES audit_log (id),
+            type TEXT NOT NULL CHECK (
+                type IN ('not_found', 'conflict', 'refused', 'error', 'inapplicable')
+            ),
+            login TEXT NOT NULL,
+            resolved_at TEXT NOT NULL,
+            note TEXT,
+            PRIMARY KEY (audit_id, type)
+        )
+        """,
+        """
+        UPDATE audit_log AS a SET details = json_set(
+            details, '$.answer_status', CASE
+                WHEN json_extract(details, '$.interrupted') = 1 THEN 'error'
+                ELSE COALESCE((
+                SELECT COALESCE(
+                    content ->> '$.status',
+                    CASE
+                        WHEN content ->> '$.refusal_reason' IN (
+                            'unsupported_engine', 'different_engine', 'inapplicable'
+                        ) THEN 'refused'
+                        WHEN content ->> '$.refusal_reason' IS NOT NULL THEN 'not_found'
+                        WHEN json_array_length(content, '$.norms_conflict') > 0 THEN 'conflict'
+                        WHEN json_array_length(content, '$.citations') > 0 THEN 'answered'
+                        ELSE 'partial'
+                    END
+                )
+                FROM chat_messages WHERE audit_id = a.id AND role = 'assistant'
+                ), 'error')
+            END,
+            '$.refusal_reason', (
+                SELECT content ->> '$.refusal_reason'
+                FROM chat_messages WHERE audit_id = a.id AND role = 'assistant'
+            )
+        ) WHERE event = 'agent_turn'
+        """,
+        """
+        CREATE INDEX admin_requests_ts ON audit_log (event, ts DESC, id DESC)
+        WHERE event = 'agent_turn'
+        """,
+        """
+        CREATE INDEX admin_requests_login ON audit_log (event, login, ts DESC, id DESC)
+        WHERE event = 'agent_turn'
+        """,
+        """
+        CREATE INDEX admin_requests_vehicle ON audit_log (
+            event, json_extract(details, '$.vehicle_id'), ts DESC, id DESC
+        ) WHERE event = 'agent_turn'
+        """,
+        """
+        CREATE INDEX admin_requests_status ON audit_log (
+            event, json_extract(details, '$.answer_status'), ts DESC, id DESC
+        ) WHERE event = 'agent_turn'
+        """,
+    ),
 )
 
 

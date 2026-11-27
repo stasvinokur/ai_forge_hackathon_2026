@@ -1,6 +1,7 @@
 """Настройки бэкенда из окружения и корневого .env."""
 
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
@@ -29,6 +30,7 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr | None = None
     llm_model: str = "deepseek-v4.1-flash:cloud"
     llm_timeout_s: float = 60.0
+    llm_reasoning_effort: Literal["none", "low", "medium", "high"] = "none"
     llm_pricing_path: Path = Path("config/pricing.yaml")
     ollama_api_key: SecretStr | None = None
 
@@ -48,6 +50,8 @@ class Settings(BaseSettings):
     mechanic_password: SecretStr | None = None
     chief_login: str | None = None
     chief_password: SecretStr | None = None
+    admin_login: str | None = None
+    admin_password: SecretStr | None = None
     allowed_origins: str = ""
     daily_question_limit: int = Field(default=200, gt=0, le=2**63 - 1)
     mechanic_dev_mode: bool = False

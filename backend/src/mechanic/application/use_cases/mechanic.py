@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from time import monotonic
 from typing import Literal
 
@@ -10,6 +10,7 @@ from pydantic import BaseModel, JsonValue
 
 from mechanic.application.agent import Agent, AgentEvent
 from mechanic.application.agent.events import VerdictSnapshot, evidence_citations
+from mechanic.application.agent.trace import TurnTrace
 from mechanic.application.errors import (
     UNKNOWN_TICKET_MESSAGE,
     ContractError,
@@ -52,6 +53,7 @@ from mechanic.domain.models import (
 from mechanic.domain.parts import PartDetails, PartsKits
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
 from mechanic.domain.rules.injection import sanitize_diagnosis
+from mechanic.domain.rules.privacy import JournalRedactor
 from mechanic.domain.rules.ticket_policy import (
     TicketBlockReason,
     TicketPolicyError,
@@ -174,6 +176,7 @@ class MechanicService:
         urgency_rules: UrgencyPolicy,
         parts_kits: PartsKits | None = None,
         delay_costs: DelayCostService | None = None,
+        journal_redactor: JournalRedactor | None = None,
     ) -> None:
         self._vehicles = vehicles
         self._diagnostics = diagnostics
@@ -185,6 +188,7 @@ class MechanicService:
         self._urgency_rules = urgency_rules
         self._parts_kits = parts_kits or {}
         self._delay_costs = delay_costs
+        self._journal_redactor = journal_redactor or JournalRedactor()
         self._announced_checks: dict[
             tuple[str, str, str], tuple[CheckContext, bool]
         ] = {}
@@ -263,6 +267,10 @@ class MechanicService:
         draft_requested: bool = False,
     ) -> AsyncGenerator[AgentEvent]:
         started = monotonic()
+        trace = TurnTrace(self._journal_redactor)
+        vehicle = None
+        with suppress(NotFound):
+            vehicle = self._vehicles.get_vehicle(vehicle_id)
         inspection_confirmed = (
             session_id is not None
             and self._store.has_confirmed_inspection(vehicle_id, session_id)
@@ -301,10 +309,12 @@ class MechanicService:
                     cached_check=cached_check,
                     announce_check=previous != (cached_check, inspection_confirmed),
                     on_usage=record_usage,
+                    trace=trace,
                 )
             ) as events:
                 async for event in events:
                     if event.event == "done":
+                        trace.event(event)
                         done = event
                         error_detail = event.error_detail
                         break
@@ -350,8 +360,16 @@ class MechanicService:
                             )
                     elif event.event == "error":
                         error = event.data.get("message")
+                    trace.event(event)
                     yield event
+        except Exception as failure:
+            error = "Внутренняя ошибка обработки запроса."
+            error_detail = type(failure).__name__
+            trace.action("error", {"message": error, "type": error_detail})
+            raise
         finally:
+            if done is None:
+                trace.action("interrupted", {"message": "Обработка запроса прервана."})
             self._store.record_turn(
                 user.login,
                 vehicle_id,
@@ -362,6 +380,11 @@ class MechanicService:
                     "tools": tools,
                     "evidence": evidence,
                     "answer_kind": answer.get("kind") if answer is not None else None,
+                    "garage_no": vehicle.garage_no if vehicle else None,
+                    "engine_model": vehicle.engine_model if vehicle else None,
+                    "round_count": trace.round_count,
+                    "tool_count": trace.tool_count,
+                    "model_failed": trace.failed,
                     "draft_id": draft_id,
                     "ticket_id": None,
                     "tokens_in": usage.prompt if usage is not None else None,
@@ -375,6 +398,7 @@ class MechanicService:
                     "error_detail": error_detail,
                     "interrupted": done is None,
                 },
+                trace=trace.dump(),
             )
         if done is not None:
             yield done

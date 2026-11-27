@@ -136,6 +136,7 @@ class Ticket(BaseModel, frozen=True):
 class Role(StrEnum):
     MECHANIC = "mechanic"
     CHIEF = "chief"
+    ADMIN = "admin"
 
 
 class User(BaseModel, frozen=True):

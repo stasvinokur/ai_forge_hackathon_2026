@@ -29,7 +29,7 @@ from mechanic.domain.models import (
     TicketState,
 )
 from mechanic.domain.prices import normalize_designation
-from mechanic.domain.rules.privacy import mask_sensitive_text
+from mechanic.domain.rules.privacy import JournalRedactor
 from mechanic.infrastructure.persistence.database import Database, append_audit
 
 _EVIDENCE = TypeAdapter(tuple[Evidence, ...])
@@ -48,16 +48,16 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _mask_answer(value: JsonValue) -> JsonValue:
+def _mask_answer(value: JsonValue, redactor: JournalRedactor) -> JsonValue:
     if isinstance(value, str):
-        return mask_sensitive_text(value)
+        return redactor.text(value)
     if isinstance(value, list):
-        return [_mask_answer(item) for item in value]
+        return [_mask_answer(item, redactor) for item in value]
     if isinstance(value, dict):
         return {
             key: item
             if key in {"doc_id", "chunk_id", "designation"}
-            else _mask_answer(item)
+            else _mask_answer(item, redactor)
             for key, item in value.items()
         }
     return value
@@ -84,8 +84,9 @@ def _draft_details(draft: StoredDraft) -> dict[str, JsonValue]:
 
 
 class SQLiteMechanicStore:
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, redactor: JournalRedactor | None = None) -> None:
         self._database = database
+        self._redactor = redactor or JournalRedactor()
 
     def get_check(self, vehicle_id: str, session_id: str) -> CheckContext | None:
         with self._database.connect() as conn:
@@ -121,8 +122,19 @@ class SQLiteMechanicStore:
         question: str,
         answer: dict[str, JsonValue] | None,
         details: Mapping[str, JsonValue],
+        *,
+        trace: Mapping[str, JsonValue] | None = None,
     ) -> None:
-        question = mask_sensitive_text(question)
+        question = self._redactor.text(question)
+        metadata = dict(details)
+        for key in ("error", "error_detail", "evidence", "tools"):
+            if key in metadata:
+                metadata[key] = _mask_answer(metadata[key], self._redactor)
+        if metadata.get("interrupted") or answer is None:
+            metadata["answer_status"] = "error"
+        else:
+            metadata["answer_status"] = answer.get("status") or "partial"
+            metadata["refusal_reason"] = answer.get("refusal_reason")
         with self._database.connect() as conn:
             audit_id = append_audit(
                 conn,
@@ -130,15 +142,20 @@ class SQLiteMechanicStore:
                 login,
                 "agent_turn",
                 {
-                    **details,
+                    **metadata,
                     "vehicle_id": vehicle_id,
                     "session_id": session_id,
                     "question": question,
                 },
             )
+            if trace is not None:
+                conn.execute(
+                    "INSERT INTO agent_turn_traces (audit_id, trace) VALUES (?, ?)",
+                    (audit_id, json.dumps(dict(trace), ensure_ascii=False)),
+                )
             messages: list[tuple[str, JsonValue]] = [("user", question)]
             if answer is not None:
-                messages.append(("assistant", _mask_answer(answer)))
+                messages.append(("assistant", _mask_answer(answer, self._redactor)))
             conn.executemany(
                 """
                 INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content)

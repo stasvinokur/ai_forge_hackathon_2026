@@ -5,6 +5,7 @@ from asyncio import Lock
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from sqlite3 import Error as SQLiteError
+from urllib.parse import quote
 from weakref import WeakValueDictionary
 
 import httpx
@@ -31,6 +32,7 @@ from mechanic.application.use_cases.question_quota import DailyQuestionQuota
 from mechanic.domain.models import Role, User
 from mechanic.domain.parts import PartsKits
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
+from mechanic.domain.rules.privacy import JournalRedactor
 from mechanic.domain.rules.ticket_policy import UrgencyPolicy
 from mechanic.domain.rules.triage import TriageThresholds
 from mechanic.infrastructure.auth.argon2 import Argon2Hasher
@@ -54,6 +56,7 @@ from mechanic.infrastructure.http.toir import ToirHttpClient
 from mechanic.infrastructure.llm.ollama import OllamaOpenAICompatLLM
 from mechanic.infrastructure.manual_pages import IndexedManualPages
 from mechanic.infrastructure.pdf_renderer import PdfPageRenderer
+from mechanic.infrastructure.persistence.admin import SQLiteAdminJournal
 from mechanic.infrastructure.persistence.auth import SQLiteAuthStore
 from mechanic.infrastructure.persistence.database import Database
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
@@ -63,6 +66,7 @@ from mechanic.infrastructure.rag.embeddings import EmbeddingIndexError, OllamaEm
 from mechanic.infrastructure.rag.hybrid import HybridSearch
 from mechanic.infrastructure.readiness import DependencyReadiness
 from mechanic.infrastructure.settings import Settings
+from mechanic.presentation.api.admin import router as admin_router
 from mechanic.presentation.api.app import create_app
 from mechanic.presentation.api.auth import router as auth_router
 from mechanic.presentation.api.costs import router as costs_router
@@ -183,6 +187,7 @@ def _seed_users(
     for role, login, password in (
         (Role.MECHANIC, settings.mechanic_login, settings.mechanic_password),
         (Role.CHIEF, settings.chief_login, settings.chief_password),
+        (Role.ADMIN, settings.admin_login, settings.admin_password),
     ):
         if not password:
             logger.warning(
@@ -210,9 +215,27 @@ def build_app(
         config = settings if settings is not None else Settings()
         app.state.allowed_origins = config.api_origins
         app.state.workshop_ready = False
+        app.state.admin_journal = None
         database = Database(config.database_path)
         store = SQLiteAuthStore(database)
-        mechanic_store = SQLiteMechanicStore(database)
+        credentials = (
+            secret.get_secret_value()
+            for secret in (
+                config.llm_api_key,
+                config.ollama_api_key,
+                config.auth_secret,
+                config.mechanic_password,
+                config.chief_password,
+                config.admin_password,
+            )
+            if secret is not None
+        )
+        redactor = JournalRedactor(
+            variant
+            for credential in credentials
+            for variant in (credential, quote(credential, safe=""))
+        )
+        mechanic_store = SQLiteMechanicStore(database, redactor)
         hasher = Argon2Hasher()
         try:
             database.initialize()
@@ -233,6 +256,15 @@ def build_app(
             logger.warning("Вход в систему недоступен, поскольку AUTH_SECRET не задан.")
         app.state.auth = AuthService(store, hasher, tokens, store)
         app.state.login_rate_limiter = LoginRateLimiter()
+        vehicles = None
+        if database_ready:
+            try:
+                vehicles = JsonVehicleRepo(config.vehicles_path)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                logger.error(
+                    "Не удалось загрузить карточки машин (%s).", type(error).__name__
+                )
+            app.state.admin_journal = SQLiteAdminJournal(database, redactor, vehicles)
 
         async with (
             httpx.AsyncClient(
@@ -277,7 +309,7 @@ def build_app(
                 prices_available=benchmarks.available,
                 index_error=index_error,
             )
-            if not database_ready or knowledge is None or pages is None:
+            if not database_ready or knowledge is None or pages is None or vehicles is None:
                 yield
                 return
 
@@ -287,7 +319,6 @@ def build_app(
             app.state.page_renderer = PdfPageRenderer(
                 DEFAULT_CONFIG_DIR.parent / "data" / "manuals"
             )
-            vehicles = JsonVehicleRepo(config.vehicles_path)
             parts_kits = load_parts_kits()
             delay_costs = DelayCostService(load_delay_cost(), benchmarks)
             costs = CostsService(
@@ -331,6 +362,7 @@ def build_app(
                 urgency_rules=urgency_rules,
                 parts_kits=parts_kits,
                 delay_costs=delay_costs,
+                journal_redactor=redactor,
             )
             app.state.workshop_ready = True
             yield
@@ -340,6 +372,7 @@ def build_app(
     app.include_router(readiness_router)
     for router in (workshop_router, chief_router, costs_router, market_offers_router):
         app.include_router(router, dependencies=[Depends(require_workshop_ready)])
+    app.include_router(admin_router)
     return app
 
 

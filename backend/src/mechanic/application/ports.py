@@ -162,6 +162,8 @@ class MechanicStore(Protocol):
         question: str,
         answer: dict[str, JsonValue] | None,
         details: Mapping[str, JsonValue],
+        *,
+        trace: Mapping[str, JsonValue] | None = None,
     ) -> None: ...
 
     def list_messages(
@@ -268,12 +270,26 @@ class LLMUsage:
 
 
 @dataclass(frozen=True, slots=True)
+class LLMAttempt:
+    latency_ms: float
+    usage: LLMUsage | None
+    content: str | None = None
+    tool_calls: tuple[LLMToolCall, ...] = ()
+    reasoning: str | None = None
+    reasoning_field: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LLMResult:
     content: str | None
     tool_calls: tuple[LLMToolCall, ...]
     usage: LLMUsage
     latency_ms: float
     error_detail: str | None = field(default=None, kw_only=True)
+    reasoning: str | None = field(default=None, kw_only=True)
+    reasoning_field: str | None = field(default=None, kw_only=True)
+    attempts: tuple[LLMAttempt, ...] = field(default=(), kw_only=True)
 
 
 class LLMRequestError(ExternalServiceError):
@@ -281,6 +297,7 @@ class LLMRequestError(ExternalServiceError):
 
     usage: LLMUsage | None = None
     error_detail: str | None = None
+    attempts: tuple[LLMAttempt, ...] = ()
 
 
 class LLMUnavailableError(LLMRequestError):
