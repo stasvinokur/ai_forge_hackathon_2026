@@ -96,6 +96,7 @@ from .answer_sections import (
     SIMPLIFIED_STEP_LIMIT,
     CheckedSections,
     check_sections,
+    documentation_next_step,
     operation_excerpts,
     verdict_observation,
     with_check_norms,
@@ -1521,15 +1522,12 @@ class Agent:
             refusal = OPERATION_DATA_MISSING
         elif turn.low_relevance and not turn.evidence:
             refusal = LOW_RELEVANCE
-        if answer.refusal_reason is not None or (
-            answer.kind == "direct"
-            and reports_missing_information(answer.sections.answer or "")
-        ):
+        if _reports_refusal(answer):
             if turn.explicit_diagnosis and turn.check is not None:
                 async for event in self._fallback(turn, turn.question):
                     yield event
             else:
-                yield self._refusal_answer(turn, refusal)
+                yield self._refusal_answer(turn, refusal, model_answer=answer.sections.answer)
             return
         if answer.kind == "diagnostic" and turn.diagnosis is None:
             raise _ToolRejected(
@@ -1592,6 +1590,11 @@ class Agent:
                         and amended.kind == answer.kind
                     ):
                         answer = amended
+                        if _reports_refusal(answer):
+                            yield self._refusal_answer(
+                                turn, refusal, model_answer=answer.sections.answer
+                            )
+                            return
                         if foreign := self._numeric_engine_refusal(
                             turn,
                             answer_text(answer.sections.model_dump(exclude_none=True)),
@@ -1639,11 +1642,7 @@ class Agent:
             and answer.kind == "direct"
             and not answer.evidence_ids
         )
-        if (
-            answer.refusal_reason is not None
-            or (answer.kind == "direct" and reports_missing_information(answer.sections.answer or ""))
-            or not verification.sections
-        ):
+        if not verification.sections:
             yield self._refusal_answer(turn, refusal)
             return
         if not verification.evidence and not history_answer:
@@ -1682,7 +1681,10 @@ class Agent:
             trace.tool_result(call, event.data)
         yield event
 
-    def _refusal_answer(self, turn: _Turn, refusal: Refusal) -> AgentEvent:
+    def _refusal_answer(
+        self, turn: _Turn, refusal: Refusal, *, model_answer: str | None = None
+    ) -> AgentEvent:
+        message = refusal.message
         if refusal in (INSUFFICIENT_DATA, LOW_RELEVANCE):
             for item, quote in operation_excerpts(
                 turn.evidence.values(), question=turn.question, inspection_only=True
@@ -1697,11 +1699,13 @@ class Agent:
                         (item,),
                         refusal=refusal,
                     )
+            if model_answer and (step := documentation_next_step(model_answer)):
+                message = f"{message} {step}"
         evidence: tuple[Evidence, ...] = ()
         if refusal.reference is not None:
             ref = refusal.reference
             evidence = self._read_page(turn, ref.doc_id, ref.page)
-        return _direct_answer(refusal.message, evidence, refusal=refusal)
+        return _direct_answer(message, evidence, refusal=refusal)
 
     def _outcome_answer(self, turn: _Turn, answer: AgentEvent | Refusal) -> AgentEvent:
         return (
@@ -1723,6 +1727,12 @@ def _system_message(
     if memory:
         parts.append(MEMORY_PROMPT)
     return {"role": "system", "content": "\n".join(parts)}
+
+
+def _reports_refusal(answer: FinalAnswerArgs) -> bool:
+    return answer.refusal_reason is not None or (
+        answer.kind == "direct" and reports_missing_information(answer.sections.answer or "")
+    )
 
 
 def _prescription_excerpts(

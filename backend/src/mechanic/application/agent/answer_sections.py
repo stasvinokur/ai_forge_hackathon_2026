@@ -75,6 +75,13 @@ _SAFE_INSPECTION = re.compile(
     r"(?:уровень масла|маркировку|герметичность соединений))\b",
     re.IGNORECASE,
 )
+_VEHICLE_GUIDE = r"в\s+инструкции\s+по\s+автомобилю"
+_EQUIPMENT_DOCS = r"в\s+документации\s+на\s+(?:установленное\s+)?диагностическое\s+оборудование"
+_DOCUMENTATION_CHECK = re.compile(
+    r"\b(?:искать|поищите|ищите|проверьте|посмотрите)\b[^.!?;\n]{0,80}?\s+"
+    rf"(?P<source>{_VEHICLE_GUIDE}(?:\s+или\s+{_EQUIPMENT_DOCS})?|{_EQUIPMENT_DOCS})\b",
+    re.IGNORECASE,
+)
 
 
 class _Part(NamedTuple):
@@ -94,6 +101,14 @@ class CheckedSections(NamedTuple):
     @property
     def ok(self) -> bool:
         return not (self.unsupported or self.unknown)
+
+
+def documentation_next_step(text: str) -> str:
+    for statement in split_statements(text):
+        if (match := _DOCUMENTATION_CHECK.search(statement)) and not REFERRAL.search(statement):
+            source = " ".join(match["source"].lower().split())
+            return f"Проверьте, описана ли нужная настройка {source}."
+    return ""
 
 
 def operation_excerpts(
