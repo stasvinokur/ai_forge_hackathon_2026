@@ -46,6 +46,15 @@ from mechanic.application.records import (
     answer_text,
 )
 from mechanic.application.vehicle_checks import resolve_check
+from mechanic.application.vehicle_memory import (
+    DEFAULT_MEMORY_EXCHANGES,
+    DEFAULT_MEMORY_MAX_CHARS,
+    VehicleResume,
+    is_resume_question,
+    memory_for_prompt,
+    resume_answer,
+    vehicle_resume,
+)
 from mechanic.domain.models import (
     Diagnosis,
     DiagnosisStatus,
@@ -113,7 +122,7 @@ from .operation import (
     with_source_mode,
 )
 from .procedures import Prescription, ProcedureActions
-from .prompts import SYSTEM_PROMPT
+from .prompts import MEMORY_PROMPT, SYSTEM_PROMPT
 from .refusal import (
     FAULT_CODE,
     INSUFFICIENT_DATA,
@@ -257,6 +266,8 @@ class Agent:
         refusal_policy: RefusalPolicy | None = None,
         parts_search: PartsSearchPort | None = None,
         store: MechanicStore | None = None,
+        memory_exchanges: int = DEFAULT_MEMORY_EXCHANGES,
+        memory_max_chars: int = DEFAULT_MEMORY_MAX_CHARS,
     ) -> None:
         self._vehicles = vehicles
         self._diagnostics = diagnostics
@@ -278,6 +289,8 @@ class Agent:
         self._refusal_policy = refusal_policy or RefusalPolicy()
         self._parts_search = parts_search
         self._store = store
+        self._memory_exchanges = memory_exchanges
+        self._memory_max_chars = memory_max_chars
 
     async def run_turn(
         self,
@@ -326,10 +339,29 @@ class Agent:
         )
         if on_usage is not None:
             on_usage(turn.usage)
+        resume = (
+            vehicle_resume(self._store, vehicle, self._memory_exchanges)
+            if self._store is not None
+            else VehicleResume(exchanges=(), open_drafts=(), tickets=())
+        )
+        if not (draft_requested or operational) and is_resume_question(question):
+            event = _direct_answer(resume_answer(resume))
+            yield replace(
+                event,
+                data={
+                    **event.data,
+                    "status": AnswerStatus.ANSWERED,
+                    "nearest": [],
+                    "source": "vehicle_memory",
+                },
+            )
+            yield _done(turn.rounds, turn.usage)
+            return
+        memory = memory_for_prompt(resume, self._memory_max_chars)
         try:
             try:
                 async for event in self._run(
-                    turn, question, cached_check, announce_check
+                    turn, question, cached_check, announce_check, memory
                 ):
                     yield self._publish(turn, event)
             except LLMRequestError as error:
@@ -416,6 +448,7 @@ class Agent:
         question: str,
         cached_check: CheckContext | None,
         announce_check: bool,
+        memory: str,
     ) -> AsyncIterator[AgentEvent]:
         context = turn.context
         refusal = self._refusal_policy.check_question(
@@ -507,8 +540,16 @@ class Agent:
             f"Сессия: {session}. Черновик: {draft_access}.\n{instructions}"
         )
         messages: list[LLMMessage] = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": question},
+            {
+                "role": "system",
+                "content": f"{system_prompt}\n{MEMORY_PROMPT}" if memory else system_prompt,
+            },
+            {
+                "role": "user",
+                "content": f"{memory}\n\nТекущий вопрос механика:\n{question}"
+                if memory
+                else question,
+            },
         ]
         tools = tuple(
             final_tool if tool.name == FINAL_ANSWER.name else tool
