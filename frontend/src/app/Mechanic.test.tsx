@@ -123,6 +123,7 @@ function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO
       vehicle, checks: vehicle.sessions, tickets: [],
       trend: { points: vehicle.sessions, threshold: 0.5, grey_zone: [0.3, 0.5], observation: '' },
     }),
+    getVehicleResume: vi.fn().mockResolvedValue({ exchanges: [], open_drafts: [], tickets: [] }),
     getFleet: vi.fn(),
     getCosts: vi.fn(),
     setFleetPrice: vi.fn(),
@@ -181,6 +182,55 @@ async function ask(question: string) {
   await waitFor(() => expect(send.disabled).toBe(false))
   fireEvent.click(send)
 }
+
+test('скрывает блок передачи смены, если история машины пуста', async () => {
+  const api = openPage()
+  await screen.findByRole('heading', { name: 'Быстрые вопросы' })
+  await waitFor(() => expect(api.getVehicleResume).toHaveBeenCalledWith('T792HO98', expect.any(AbortSignal)))
+  expect(screen.queryByRole('heading', { name: 'На чём остановились' })).toBeNull()
+})
+
+test('показывает передачу смены над диагностикой и отправляет быстрый вопрос', async () => {
+  const date = '2026-11-27T08:20:00Z'
+  const api = openPage({
+    getVehicleResume: vi.fn().mockResolvedValue({
+      exchanges: [{
+        id: 7, created_at: date, login: 'night-shift', session_id: 'S-0042',
+        anomaly_type: 'F02', anomaly_title: 'Низкое давление масла',
+        question: 'Что проверили?', status: 'answered', summary: 'Давление масла проверили.',
+        inspection_confirmed: true, draft_id: null, ticket_id: null,
+      }],
+      open_drafts: [{
+        draft_id: 'draft-7', ticket_id: null, session_id: 'S-0042',
+        anomaly_type: 'F02', state: 'draft', created_at: date,
+      }],
+      tickets: [{
+        draft_id: 'draft-8', ticket_id: 'TKT-0007', session_id: 'S-0042',
+        anomaly_type: 'F02', state: 'created', created_at: date,
+      }],
+    }),
+    chat: chatEvents({
+      event: 'answer', data: {
+        kind: 'direct', sections: { answer: 'В прошлой смене проверили давление масла.' },
+        status: 'answered', source: 'vehicle_memory', citations: [], refusal_reason: null,
+      },
+    }),
+  })
+  const panel = await screen.findByRole('region', { name: 'На чём остановились' })
+  expect(panel.querySelector('time')?.dateTime).toBe(date)
+  for (const text of [
+    'night-shift', 'Низкое давление масла', 'Что проверили?', 'Ответ дан',
+    'Давление масла проверили.', 'Дефект подтверждён осмотром', 'draft-7', 'TKT-0007',
+  ]) expect(within(panel).getByText(text, { exact: false })).toBeTruthy()
+  const diagnosis = screen.getByRole('button', { name: diagnosisLabel })
+  expect(panel.compareDocumentPosition(diagnosis) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const recall = screen.getByRole<HTMLButtonElement>('button', { name: 'На чём остановились?' })
+  await waitFor(() => expect(recall.disabled).toBe(false))
+  fireEvent.click(recall)
+  expect(api.chat).toHaveBeenCalledWith(expect.objectContaining({ message: 'На чём остановились?' }), expect.any(AbortSignal))
+  expect(await screen.findByText('Из истории общения по машине')).toBeTruthy()
+  expect(api.getVehicleResume).toHaveBeenCalledTimes(2)
+})
 
 const partsOffers: Extract<AgentEvent, { event: 'parts_offers' }> = {
   event: 'parts_offers',

@@ -25,6 +25,7 @@ function openPage(path: string, user: SessionUser | null, overrides: Partial<Mec
     getVehicle: vi.fn(),
     getSessionState: vi.fn(),
     getVehicleHistory: vi.fn(),
+    getVehicleResume: vi.fn().mockResolvedValue({ exchanges: [], open_drafts: [], tickets: [] }),
     getFleet: vi.fn().mockResolvedValue({ counts: { normal: 0, attention: 0, quarantine: 0, in_repair: 0 }, vehicles: [] }),
     getCosts: vi.fn().mockRejectedValue(new Error('Затраты недоступны')),
     setFleetPrice: vi.fn(),
