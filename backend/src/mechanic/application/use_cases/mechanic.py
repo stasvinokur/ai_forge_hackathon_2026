@@ -39,6 +39,7 @@ from mechanic.application.vehicle_checks import resolve_check
 from mechanic.application.vehicle_memory import (
     RESUME_EXCHANGES,
     VehicleResume,
+    is_resume_question,
     vehicle_resume,
 )
 from mechanic.domain.models import (
@@ -143,6 +144,7 @@ class SessionState(BaseModel, frozen=True):
     ticket_allowed: bool
     ticket_block_reason: TicketBlockReason | None
     draft: SessionDraftView | None
+    obsolete_draft_id: str | None = None
 
 
 class VehicleHistory(BaseModel, frozen=True):
@@ -228,6 +230,13 @@ class MechanicService:
             inspection_confirmed=inspected,
         )
         draft = self._store.latest_draft(vehicle_id, session_id)
+        obsolete_draft_id = None
+        if draft is not None and draft.state == TicketState.DRAFT:
+            try:
+                self._validate_draft_text(draft, vehicle)
+            except TicketPolicyError:
+                obsolete_draft_id = draft.draft_id
+                draft = None
         return SessionState(
             verdict=VerdictSnapshot.from_check(check, inspected)
             if check is not None
@@ -243,6 +252,7 @@ class MechanicService:
             )
             if draft is not None
             else None,
+            obsolete_draft_id=obsolete_draft_id,
         )
 
     def _stored_check(self, vehicle: Vehicle, session_id: str) -> CheckContext | None:
@@ -384,6 +394,11 @@ class MechanicService:
         finally:
             if done is None:
                 trace.action("interrupted", {"message": "Обработка запроса прервана."})
+            is_resume = (
+                not draft_requested and is_resume_question(question)
+                if answer is None
+                else answer.get("source") == "vehicle_memory"
+            )
             self._store.record_turn(
                 user.login,
                 vehicle_id,
@@ -412,6 +427,7 @@ class MechanicService:
                     "error_detail": error_detail,
                     "interrupted": done is None,
                 },
+                turn_kind="resume" if is_resume else "exchange",
                 trace=trace.dump(),
             )
         if done is not None:
@@ -560,19 +576,7 @@ class MechanicService:
                 (vehicle.engine_model, draft.payload.anomaly_type), ()
             ),
         )
-        cited_references = set(draft.payload.references)
-        instructions = tuple(
-            evidence
-            for evidence in draft.cited_evidence
-            if cited_references.intersection(evidence.references)
-        )
-        self._agent.validate_ticket_text(
-            vehicle.engine_model,
-            draft.payload.anomaly_type,
-            draft.payload.conclusion,
-            draft.payload.operations,
-            instructions,
-        )
+        self._validate_draft_text(draft, vehicle)
         approved = (
             transition_ticket(draft, TicketState.APPROVED)
             if draft.state == TicketState.DRAFT
@@ -602,6 +606,21 @@ class MechanicService:
         finally:
             self._store.finish_sending(finished, login=user.login)
         return TicketConfirmation.from_draft(finished)
+
+    def _validate_draft_text(self, draft: StoredDraft, vehicle: Vehicle) -> None:
+        cited_references = set(draft.payload.references)
+        instructions = tuple(
+            evidence
+            for evidence in draft.cited_evidence
+            if cited_references.intersection(evidence.references)
+        )
+        self._agent.validate_ticket_text(
+            vehicle.engine_model,
+            draft.payload.anomaly_type,
+            draft.payload.conclusion,
+            draft.payload.operations,
+            instructions,
+        )
 
     def _draft_at_revision(self, draft_id: str, revision: int) -> StoredDraft:
         draft = self._store.get_draft(draft_id)

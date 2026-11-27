@@ -23,27 +23,13 @@ from mechanic.infrastructure.persistence.database import Database
 
 _VEHICLE_ID = "json_extract(a.details, '$.vehicle_id')"
 _STATUS = "json_extract(a.details, '$.answer_status')"
-_REFUSAL = "json_extract(a.details, '$.refusal_reason')"
-_HAS_ERROR = """(
-    json_extract(a.details, '$.interrupted') = 1
-    OR json_extract(a.details, '$.error') IS NOT NULL
-    OR json_extract(a.details, '$.model_failed') = 1
-    OR json_extract(a.details, '$.answer_status') = 'error'
-)"""
 _BASE = f"""
     SELECT a.id, a.ts, a.login, {_VEHICLE_ID} AS vehicle_id,
-        {_STATUS} AS status, {_HAS_ERROR} AS has_error, a.details
+        {_STATUS} AS status, EXISTS (
+            SELECT 1 FROM admin_signals AS s WHERE s.audit_id = a.id AND s.type = 'error'
+        ) AS has_error, a.details
     FROM audit_log a
     WHERE a.event = 'agent_turn'
-"""
-_SIGNALS = f"""
-    SELECT a.id AS request_id, {_STATUS} AS type FROM audit_log a
-    WHERE a.event = 'agent_turn' AND {_STATUS} IN ('not_found', 'conflict', 'refused')
-    UNION ALL
-    SELECT a.id, 'error' FROM audit_log a WHERE a.event = 'agent_turn' AND {_HAS_ERROR}
-    UNION ALL
-    SELECT a.id, 'inapplicable' FROM audit_log a
-    WHERE a.event = 'agent_turn' AND {_REFUSAL} = 'inapplicable'
 """
 _SIGNAL_REASONS = {
     "not_found": "В руководстве нет подтверждённого ответа.",
@@ -205,11 +191,11 @@ class SQLiteAdminJournal:
                 f"""
                 SELECT a.id, a.ts, a.login, {_VEHICLE_ID} AS vehicle_id, a.details,
                     s.type, r.login AS resolved_by, r.resolved_at, r.note
-                FROM ({_SIGNALS}) s
-                JOIN audit_log a ON a.id = s.request_id
+                FROM admin_signals s
+                JOIN audit_log a ON a.id = s.audit_id
                 LEFT JOIN admin_signal_resolutions r ON r.audit_id = a.id AND r.type = s.type
                 WHERE r.resolved_at {condition}
-                ORDER BY a.ts DESC, a.id DESC, s.type LIMIT ? OFFSET ?
+                ORDER BY s.ts DESC, s.audit_id DESC, s.type LIMIT ? OFFSET ?
                 """,
                 (limit, offset),
             ).fetchall()
@@ -265,7 +251,7 @@ class SQLiteAdminJournal:
             conn.execute("BEGIN IMMEDIATE")
             if (
                 conn.execute(
-                    f"SELECT 1 FROM ({_SIGNALS}) s WHERE request_id = ? AND type = ?",
+                    "SELECT 1 FROM admin_signals WHERE audit_id = ? AND type = ?",
                     (request_id, kind),
                 ).fetchone()
                 is None
@@ -295,9 +281,9 @@ class SQLiteAdminJournal:
         cte = f"""
             WITH requests AS ({_BASE}{period_sql}),
             by_request AS (
-                SELECT request_id, count(*) AS count FROM ({_SIGNALS}) s
-                WHERE request_id IN (SELECT id FROM requests)
-                GROUP BY request_id
+                SELECT audit_id AS request_id, count(*) AS count FROM admin_signals
+                WHERE audit_id IN (SELECT id FROM requests)
+                GROUP BY audit_id
             )
         """
         with self._database.connect(read_only=True) as conn:

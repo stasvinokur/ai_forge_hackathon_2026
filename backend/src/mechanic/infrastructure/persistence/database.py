@@ -12,6 +12,24 @@ from pydantic import JsonValue
 from mechanic.domain.rules.privacy import mask_sensitive_text
 
 _BUSY_TIMEOUT_SECONDS = 5
+_SIGNAL_ROWS = """
+    SELECT a.id, a.ts, json_extract(a.details, '$.answer_status')
+    FROM audit_log a
+    WHERE a.event = 'agent_turn' {filter}
+      AND json_extract(a.details, '$.answer_status') IN ('not_found', 'conflict', 'refused')
+    UNION ALL
+    SELECT a.id, a.ts, 'error' FROM audit_log a
+    WHERE a.event = 'agent_turn' {filter} AND (
+        json_extract(a.details, '$.interrupted') = 1
+        OR json_extract(a.details, '$.error') IS NOT NULL
+        OR json_extract(a.details, '$.model_failed') = 1
+        OR json_extract(a.details, '$.answer_status') = 'error'
+    )
+    UNION ALL
+    SELECT a.id, a.ts, 'inapplicable' FROM audit_log a
+    WHERE a.event = 'agent_turn' {filter}
+      AND json_extract(a.details, '$.refusal_reason') = 'inapplicable'
+"""
 
 # Номер версии соответствует позиции миграции, начиная с 1.
 _MIGRATIONS = (
@@ -264,6 +282,43 @@ _MIGRATIONS = (
         CREATE INDEX admin_requests_status ON audit_log (
             event, json_extract(details, '$.answer_status'), ts DESC, id DESC
         ) WHERE event = 'agent_turn'
+        """,
+    ),
+    (
+        """
+        ALTER TABLE chat_messages ADD COLUMN turn_kind TEXT NOT NULL DEFAULT 'exchange'
+        CHECK (turn_kind IN ('exchange', 'resume'))
+        """,
+        """
+        UPDATE chat_messages SET turn_kind = 'resume' WHERE audit_id IN (
+            SELECT audit_id FROM chat_messages
+            WHERE role = 'assistant' AND json_extract(content, '$.source') = 'vehicle_memory'
+        )
+        """,
+        """
+        CREATE INDEX chat_messages_content_vehicle ON chat_messages (vehicle_id, id)
+        WHERE role = 'user' AND turn_kind = 'exchange'
+        """,
+        "CREATE INDEX ticket_drafts_vehicle ON ticket_drafts (json_extract(payload, '$.vehicle_id'))",
+        """
+        CREATE TABLE admin_signals (
+            audit_id INTEGER NOT NULL REFERENCES audit_log (id),
+            ts TEXT NOT NULL,
+            type TEXT NOT NULL CHECK (
+                type IN ('not_found', 'conflict', 'refused', 'error', 'inapplicable')
+            ),
+            PRIMARY KEY (audit_id, type)
+        )
+        """,
+        "INSERT INTO admin_signals (audit_id, ts, type) " + _SIGNAL_ROWS.format(filter=""),
+        "CREATE INDEX admin_signals_order ON admin_signals (ts DESC, audit_id DESC, type)",
+        f"""
+        CREATE TRIGGER admin_signals_from_turn AFTER INSERT ON audit_log
+        WHEN NEW.event = 'agent_turn'
+        BEGIN
+            INSERT INTO admin_signals (audit_id, ts, type)
+            {_SIGNAL_ROWS.format(filter="AND a.id = NEW.id")};
+        END
         """,
     ),
 )

@@ -57,7 +57,11 @@ def list_requests(
     return journal.list_requests(filters)
 
 
-@router.get("/requests/{request_id}", summary="Детали и трейс запроса")
+@router.get(
+    "/requests/{request_id}",
+    summary="Детали и трейс запроса",
+    responses={404: {"model": AuthErrorResponse, "description": "Запрос не найден"}},
+)
 def get_request(
     journal: Journal, request_id: Annotated[int, Path(ge=1, le=2**63 - 1)]
 ) -> RequestDetail:
@@ -74,7 +78,11 @@ def list_signals(
     return journal.list_signals(state, offset=offset, limit=limit)
 
 
-@router.post("/signals/{signal_id}/resolve", summary="Отметить сигнал как разобранный")
+@router.post(
+    "/signals/{signal_id}/resolve",
+    summary="Отметить сигнал как разобранный",
+    responses={404: {"model": AuthErrorResponse, "description": "Сигнал не найден"}},
+)
 def resolve_signal(
     signal_id: str, body: ResolveSignal, user: AdminUser, journal: Journal
 ) -> SignalResolution:

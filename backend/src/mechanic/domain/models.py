@@ -1,14 +1,21 @@
 """Модели диагностики, источников и заявок."""
 
+import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator
 
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 AnomalyCode = Annotated[str, StringConstraints(pattern=r"^F(0[1-9]|1[0-4])$")]
 Probability = Annotated[float, Field(ge=0, le=1)]
 PdfPage = Annotated[int, Field(ge=1, strict=True)]
+_TOIR_TICKET_ID = re.compile(r"TKT-[0-9]{4,}", re.IGNORECASE | re.ASCII)
+
+
+def normalize_toir_ticket_id(value: str) -> str | None:
+    value = value.strip()
+    return value.upper() if _TOIR_TICKET_ID.fullmatch(value) else None
 
 
 class DiagnosisStatus(StrEnum):
@@ -132,6 +139,14 @@ class TicketDraft(BaseModel, frozen=True):
 class Ticket(BaseModel, frozen=True):
     ticket_id: NonEmptyText
     status: Literal["created"] = "created"
+
+    @field_validator("ticket_id")
+    @classmethod
+    def validate_ticket_id(cls, value: str) -> str:
+        normalized = normalize_toir_ticket_id(value)
+        if normalized is None:
+            raise ValueError("Номер заявки ТОиР должен быть в формате TKT-0001.")
+        return normalized
 
 
 class Role(StrEnum):

@@ -19,6 +19,7 @@ from mechanic.application.records import (
     StoredMessage,
     StoredTicket,
     TicketHistoryEntry,
+    TurnKind,
     VehicleTickets,
     answer_text,
 )
@@ -34,6 +35,7 @@ from mechanic.domain.rules.privacy import JournalRedactor
 from mechanic.infrastructure.persistence.database import Database, append_audit
 
 _EVIDENCE = TypeAdapter(tuple[Evidence, ...])
+_SENDING_TIMEOUT = timedelta(minutes=2)
 _INSPECTION_SQL = """
     SELECT 1 FROM audit_log WHERE event = 'inspection_confirmed'
       AND json_extract(details, '$.vehicle_id') = ?
@@ -124,6 +126,7 @@ class SQLiteMechanicStore:
         answer: dict[str, JsonValue] | None,
         details: Mapping[str, JsonValue],
         *,
+        turn_kind: TurnKind = "exchange",
         trace: Mapping[str, JsonValue] | None = None,
     ) -> None:
         question = self._redactor.text(question)
@@ -159,8 +162,8 @@ class SQLiteMechanicStore:
                 messages.append(("assistant", _mask_answer(answer, self._redactor)))
             conn.executemany(
                 """
-                INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content, turn_kind)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     (
@@ -169,6 +172,7 @@ class SQLiteMechanicStore:
                         session_id,
                         role,
                         json.dumps(content, ensure_ascii=False),
+                        turn_kind,
                     )
                     for role, content in messages
                 ),
@@ -213,14 +217,14 @@ class SQLiteMechanicStore:
     def list_recent_exchanges(
         self, vehicle_id: str, limit: int
     ) -> tuple[StoredExchange, ...]:
-        with self._database.connect() as conn:
+        with self._database.connect(read_only=True) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
                 WITH recent AS (
                     SELECT id, audit_id, vehicle_id, session_id, content
                     FROM chat_messages
-                    WHERE vehicle_id = ? AND role = 'user'
+                    WHERE vehicle_id = ? AND role = 'user' AND turn_kind = 'exchange'
                     ORDER BY id DESC LIMIT ?
                 )
                 SELECT q.id, a.ts AS created_at, a.login, q.session_id,
@@ -231,8 +235,9 @@ class SQLiteMechanicStore:
                     a.details ->> '$.draft_id' AS draft_id,
                     EXISTS (
                         SELECT 1 FROM audit_log AS i WHERE i.event = 'inspection_confirmed'
-                        AND i.details ->> '$.vehicle_id' = q.vehicle_id
-                        AND i.details ->> '$.session_id' = q.session_id
+                        -- Без TEXT affinity SQLite использует составной индекс выражений.
+                        AND json_extract(i.details, '$.vehicle_id') = +q.vehicle_id
+                        AND json_extract(i.details, '$.session_id') = +q.session_id
                     ) AS inspection_confirmed
                 FROM recent AS q
                 JOIN audit_log AS a ON a.id = q.audit_id
@@ -243,7 +248,13 @@ class SQLiteMechanicStore:
                 (vehicle_id, limit),
             ).fetchall()
         return tuple(
-            StoredExchange.model_validate({**row, "sections": json.loads(row["sections"])})
+            StoredExchange.model_validate(
+                {
+                    **row,
+                    "question": self._redactor.text(row["question"]),
+                    "sections": self._redactor.value(json.loads(row["sections"])),
+                }
+            )
             for row in rows
         )
 
@@ -468,7 +479,7 @@ class SQLiteMechanicStore:
     @staticmethod
     def _recover_stale_sending(conn: sqlite3.Connection) -> None:
         now = datetime.now(UTC)
-        cutoff = (now - timedelta(minutes=2)).isoformat()
+        cutoff = (now - _SENDING_TIMEOUT).isoformat()
         rows = conn.execute(
             """
             UPDATE ticket_drafts SET state = 'unknown', message = ?
@@ -495,20 +506,23 @@ class SQLiteMechanicStore:
             )
 
     def list_ticket_history(self, vehicle_id: str) -> tuple[TicketHistoryEntry, ...]:
-        with self._database.connect() as conn:
-            self._recover_stale_sending(conn)
+        cutoff = (datetime.now(UTC) - _SENDING_TIMEOUT).isoformat()
+        with self._database.connect(read_only=True) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
-                SELECT d.draft_id, t.ticket_id, d.session_id, d.state,
+                SELECT d.draft_id, t.ticket_id, d.session_id,
+                    CASE WHEN d.state = 'sending' AND d.sending_at < ? THEN 'unknown'
+                        ELSE d.state END AS state,
                     json_extract(d.payload, '$.anomaly_type') AS anomaly_type,
+                    COALESCE(t.created_by, d.created_by) AS created_by,
                     COALESCE(t.created_at, d.created_at) AS created_at
                 FROM ticket_drafts AS d
                 LEFT JOIN tickets AS t ON t.draft_id = d.draft_id
                 WHERE json_extract(d.payload, '$.vehicle_id') = ?
                 ORDER BY created_at, d.rowid
                 """,
-                (vehicle_id,),
+                (cutoff, vehicle_id),
             ).fetchall()
         return tuple(TicketHistoryEntry.model_validate(dict(row)) for row in rows)
 

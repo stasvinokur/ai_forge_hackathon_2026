@@ -73,9 +73,7 @@ class JournalRedactor:
     def value(self, value: JsonValue) -> JsonValue:
         if isinstance(value, dict):
             return {
-                (
-                    self._secrets.sub(_MASK, key) if self._secrets is not None else key
-                ): _MASK
+                self.text(key): _MASK
                 if _SECRET_KEY.search(key.replace("-", "_"))
                 else self.value(item)
                 for key, item in value.items()

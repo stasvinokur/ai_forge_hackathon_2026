@@ -19,6 +19,7 @@ from mechanic.application.records import (
     StoredMessage,
     StoredTicket,
     TicketHistoryEntry,
+    TurnKind,
     VehicleTickets,
 )
 from mechanic.domain.models import (
@@ -164,6 +165,7 @@ class MechanicStore(Protocol):
         answer: dict[str, JsonValue] | None,
         details: Mapping[str, JsonValue],
         *,
+        turn_kind: TurnKind = "exchange",
         trace: Mapping[str, JsonValue] | None = None,
     ) -> None: ...
 
@@ -174,7 +176,7 @@ class MechanicStore(Protocol):
     def list_recent_exchanges(
         self, vehicle_id: str, limit: int
     ) -> tuple[StoredExchange, ...]:
-        """Возвращает ходы по машине от новых к старым, из всех проверок."""
+        """Возвращает содержательные ходы по машине от новых к старым."""
         ...
 
     def has_confirmed_inspection(self, vehicle_id: str, session_id: str) -> bool: ...

@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, JsonValue
+from pydantic import AwareDatetime, BaseModel, Field, JsonValue, field_validator
 
 from mechanic.application.parts import DraftParts
 from mechanic.domain.models import (
@@ -14,8 +14,12 @@ from mechanic.domain.models import (
     TicketState,
     Urgency,
     Verdict,
+    normalize_toir_ticket_id,
 )
 from mechanic.domain.rules.answer_status import AnswerStatus
+from mechanic.domain.rules.injection import sanitize_external_text
+
+TurnKind = Literal["exchange", "resume"]
 
 
 def answer_text(sections: Mapping[str, JsonValue]) -> str:
@@ -70,7 +74,16 @@ class TicketHistoryEntry(BaseModel, frozen=True):
     session_id: str
     anomaly_type: str
     state: TicketState
+    created_by: str
     created_at: AwareDatetime
+
+    @field_validator("ticket_id")
+    @classmethod
+    def sanitize_ticket_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = sanitize_external_text(value)
+        return None if clean.detected else normalize_toir_ticket_id(clean.text)
 
 
 class StoredMessage(BaseModel, frozen=True):

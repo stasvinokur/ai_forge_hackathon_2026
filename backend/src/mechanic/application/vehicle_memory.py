@@ -1,8 +1,9 @@
 """Сводка передачи смены из журнала диалога и заявок."""
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel
 
@@ -18,6 +19,7 @@ DEFAULT_MEMORY_EXCHANGES = 8
 DEFAULT_MEMORY_MAX_CHARS = 3000
 
 _OPEN_STATES = {TicketState.DRAFT, TicketState.APPROVED, TicketState.SENDING}
+_SHIFT_TIME_ZONE = ZoneInfo("Europe/Moscow")
 _RESUME_QUESTION = re.compile(
     r"(?:напомни(?:те)?[, ]+)?(?:"
     r"на (?:ч[её]м|чём именно) (?:мы |вы )?остановились(?: в прошлый раз| с этой машиной)?"
@@ -44,7 +46,7 @@ _TICKET_STATE = {
     TicketState.SENDING: "отправляется",
     TicketState.CREATED: "создана",
     TicketState.FAILED: "не отправлен",
-    TicketState.UNKNOWN: "статус отправки неизвестен",
+    TicketState.UNKNOWN: "Требуется сверка с ТОиР",
 }
 
 
@@ -67,6 +69,7 @@ class VehicleResume(BaseModel, frozen=True):
     exchanges: tuple[ResumeExchange, ...]
     open_drafts: tuple[TicketHistoryEntry, ...]
     tickets: tuple[TicketHistoryEntry, ...]
+    pending_reconciliation: tuple[TicketHistoryEntry, ...] = ()
 
 
 def is_resume_question(question: str) -> bool:
@@ -95,11 +98,7 @@ def vehicle_resume(store: MechanicStore, vehicle: Vehicle, limit: int) -> Vehicl
             for key in ("observations", "answer", "limitations", "hypotheses", "checks", "repair")
             if key in turn.sections
         }
-        summary = (
-            "Запрошена сводка по машине."
-            if turn.sections and is_resume_question(turn.question)
-            else _short_text(answer_text(main_sections), 270, sentences=2)
-        )
+        summary = _short_text(answer_text(main_sections), 270, sentences=2)
         draft = by_draft.get(turn.draft_id or "")
         check = checks.get(turn.session_id or "")
         exchanges.append(
@@ -123,7 +122,8 @@ def vehicle_resume(store: MechanicStore, vehicle: Vehicle, limit: int) -> Vehicl
     return VehicleResume(
         exchanges=tuple(exchanges),
         open_drafts=tuple(item for item in activity if item.state in _OPEN_STATES),
-        tickets=tuple(item for item in activity if item.ticket_id),
+        tickets=tuple(item for item in activity if item.state == TicketState.CREATED),
+        pending_reconciliation=tuple(item for item in activity if item.state == TicketState.UNKNOWN),
     )
 
 
@@ -134,7 +134,7 @@ def _check(session_id: str | None, code: str | None) -> str:
 
 
 def _when(date: datetime) -> str:
-    return date.astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC")
+    return date.astimezone(_SHIFT_TIME_ZONE).strftime("%d.%m.%Y %H:%M МСК")
 
 
 def _without_quantities(text: str) -> str:
@@ -172,13 +172,23 @@ def _exchange_line(exchange: ResumeExchange, *, no_quantities: bool = False) -> 
 
 
 def _activity_line(item: TicketHistoryEntry) -> str:
-    identifier = f"Заявка ТОиР {item.ticket_id}" if item.ticket_id else f"Черновик {item.draft_id}"
-    return f"{identifier} · {_check(item.session_id, item.anomaly_type)} · {_TICKET_STATE[item.state]}."
+    if item.ticket_id:
+        identifier = f"Заявка ТОиР {item.ticket_id}"
+    elif item.state == TicketState.CREATED:
+        identifier = f"Заявка ТОиР по черновику {item.draft_id}"
+    else:
+        identifier = f"Черновик {item.draft_id}"
+    author = _short_text(item.created_by, 80)
+    timestamp = _when(item.created_at) + (f", {author}" if author else "")
+    return (
+        f"{identifier} · {_check(item.session_id, item.anomaly_type)}"
+        f" · {_TICKET_STATE[item.state]} · {timestamp}."
+    )
 
 
 def memory_for_prompt(resume: VehicleResume, max_chars: int) -> str:
     # Ограничиваем размер уже экранированного блока, включая разделители.
-    activity = (*resume.open_drafts, *resume.tickets)
+    activity = (*resume.pending_reconciliation, *resume.open_drafts, *resume.tickets)
     lines = [_exchange_line(exchange) for exchange in resume.exchanges]
     lines.extend(_activity_line(item) for item in activity)
     block = ""
@@ -193,14 +203,12 @@ def memory_for_prompt(resume: VehicleResume, max_chars: int) -> str:
 
 
 def resume_answer(resume: VehicleResume) -> str:
-    if not (resume.exchanges or resume.open_drafts or resume.tickets):
+    if not (resume.exchanges or resume.open_drafts or resume.tickets or resume.pending_reconciliation):
         return "Истории общения по этой машине пока нет."
-    exchanges = [
-        exchange for exchange in resume.exchanges
-        if not is_resume_question(exchange.question)
-    ][:RESUME_EXCHANGES]
+    exchanges = resume.exchanges[:RESUME_EXCHANGES]
     activity = (*resume.open_drafts[:RESUME_EXCHANGES], *resume.tickets[:RESUME_EXCHANGES])
-    lines = [_exchange_line(exchange, no_quantities=True) for exchange in exchanges]
+    lines = [_activity_line(item) for item in resume.pending_reconciliation]
+    lines.extend(_exchange_line(exchange, no_quantities=True) for exchange in exchanges)
     mentioned = {exchange.draft_id for exchange in exchanges}
     lines.extend(_activity_line(item) for item in activity if item.draft_id not in mentioned)
-    return "\n\n".join(lines) or "В истории этой машины пока нет вопросов о ремонте или заявок."
+    return "\n\n".join(lines)

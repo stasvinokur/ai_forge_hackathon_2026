@@ -140,6 +140,7 @@ def _assemble_agent(
     store: MechanicStore | None = None,
     memory_exchanges: int = DEFAULT_MEMORY_EXCHANGES,
     memory_max_chars: int = DEFAULT_MEMORY_MAX_CHARS,
+    journal_redactor: JournalRedactor | None = None,
 ) -> Agent:
     return Agent(
         vehicles=vehicles,
@@ -161,6 +162,27 @@ def _assemble_agent(
         store=store,
         memory_exchanges=memory_exchanges,
         memory_max_chars=memory_max_chars,
+        journal_redactor=journal_redactor,
+    )
+
+
+def _journal_redactor(settings: Settings) -> JournalRedactor:
+    credentials = (
+        secret.get_secret_value()
+        for secret in (
+            settings.llm_api_key,
+            settings.ollama_api_key,
+            settings.auth_secret,
+            settings.mechanic_password,
+            settings.chief_password,
+            settings.admin_password,
+        )
+        if secret is not None
+    )
+    return JournalRedactor(
+        variant
+        for credential in credentials
+        for variant in (credential, quote(credential, safe=""))
     )
 
 
@@ -187,6 +209,7 @@ async def build_agent(
             else build_refusal_policy(settings),
             load_parts_kits(),
             parts_search=parts_search,
+            journal_redactor=_journal_redactor(settings),
         )
 
 
@@ -228,23 +251,7 @@ def build_app(
         app.state.admin_journal = None
         database = Database(config.database_path)
         store = SQLiteAuthStore(database)
-        credentials = (
-            secret.get_secret_value()
-            for secret in (
-                config.llm_api_key,
-                config.ollama_api_key,
-                config.auth_secret,
-                config.mechanic_password,
-                config.chief_password,
-                config.admin_password,
-            )
-            if secret is not None
-        )
-        redactor = JournalRedactor(
-            variant
-            for credential in credentials
-            for variant in (credential, quote(credential, safe=""))
-        )
+        redactor = _journal_redactor(config)
         mechanic_store = SQLiteMechanicStore(database, redactor)
         hasher = Argon2Hasher()
         try:
@@ -366,6 +373,7 @@ def build_app(
                     store=mechanic_store,
                     memory_exchanges=config.agent_memory_exchanges,
                     memory_max_chars=config.agent_memory_max_chars,
+                    journal_redactor=redactor,
                 ),
                 toir=ToirHttpClient(toir_client),
                 store=mechanic_store,
