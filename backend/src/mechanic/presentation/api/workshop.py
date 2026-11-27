@@ -145,7 +145,7 @@ async def chat(
     if retry_after is not None:
         raise HTTPException(
             429,
-            "Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику.",
+            "Дневной лимит вопросов исчерпан. Попробуйте завтра.",
             headers={"Retry-After": str(retry_after)},
         )
 

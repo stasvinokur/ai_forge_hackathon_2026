@@ -207,7 +207,7 @@ class MechanicService:
 
     def session_state(self, vehicle_id: str, session_id: str) -> SessionState:
         vehicle, session = resolve_check(self._vehicles, vehicle_id, session_id)
-        check = self._store.get_check(vehicle_id, session_id)
+        check = self._stored_check(vehicle, session_id)
         inspected = self._store.has_confirmed_inspection(vehicle_id, session_id)
         diagnosis = check.diagnosis if check is not None else session
         verdict = (
@@ -239,6 +239,13 @@ class MechanicService:
             if draft is not None
             else None,
         )
+
+    def _stored_check(self, vehicle: Vehicle, session_id: str) -> CheckContext | None:
+        check = self._store.get_check(vehicle.vehicle_id, session_id)
+        if check is None:
+            return None
+        verdict = assess_verdict(vehicle, check.diagnosis, self._applicability, self._thresholds)
+        return check.model_copy(update={"verdict": verdict})
 
     async def _diagnose(self, vehicle: Vehicle, session_id: str) -> DiagnosisResult:
         vehicle_id = vehicle.vehicle_id
@@ -278,7 +285,9 @@ class MechanicService:
         check_key = (vehicle_id, session_id) if session_id is not None else None
         announcement_key = (user.login, *check_key) if check_key is not None else None
         cached_check = (
-            self._store.get_check(*check_key) if check_key is not None else None
+            self._stored_check(vehicle, session_id)
+            if vehicle is not None and session_id is not None
+            else None
         )
         previous = (
             self._announced_checks.get(announcement_key) if announcement_key else None
@@ -624,7 +633,24 @@ class MechanicService:
         self, vehicle_id: str, session_id: str | None
     ) -> tuple[StoredMessage, ...]:
         self.validate_chat_selection(vehicle_id, session_id)
-        return self._store.list_messages(vehicle_id, session_id)
+        messages = self._store.list_messages(vehicle_id, session_id)
+        if not any(message.answer and "manufacturer_contact" in message.answer for message in messages):
+            return messages
+        engine = self._vehicles.get_vehicle(vehicle_id).engine_model
+        contact = self._agent.manufacturer_contact(engine)
+        restored = []
+        for message in messages:
+            answer = message.answer
+            saved = answer.get("manufacturer_contact") if answer else None
+            if answer is not None and isinstance(saved, dict):
+                # Общий фильтр истории скрывает email. Восстанавливаем только
+                # подтверждённую публичную цитату с той же страницей и чанком.
+                visible = contact if contact and saved.get("citation") == contact["citation"] else None
+                message = message.model_copy(
+                    update={"answer": {**answer, "manufacturer_contact": visible}}
+                )
+            restored.append(message)
+        return tuple(restored)
 
     def list_tickets(self, vehicle_id: str | None = None) -> tuple[StoredTicket, ...]:
         return self._store.list_tickets(vehicle_id)

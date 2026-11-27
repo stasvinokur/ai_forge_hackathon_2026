@@ -94,6 +94,7 @@ class Verdict(BaseModel, frozen=True):
     color: VerdictColor
     reasons: Annotated[tuple[NonEmptyText, ...], Field(min_length=1)]
     references: tuple[ManualPage, ...] = ()
+    rerecord_recommended: bool = False
 
 
 class Urgency(StrEnum):

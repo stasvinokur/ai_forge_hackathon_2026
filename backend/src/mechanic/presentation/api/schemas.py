@@ -230,6 +230,12 @@ class NearestFragment(BaseModel):
     excerpt: str = Field(min_length=1, max_length=160)
 
 
+class ManufacturerContactCitation(BaseModel):
+    organization: NonEmptyText
+    quote: NonEmptyText
+    citation: Citation
+
+
 class Answer(BaseModel):
     kind: Literal["direct", "diagnostic"]
     sections: dict[str, str | CitedSteps]
@@ -238,6 +244,7 @@ class Answer(BaseModel):
     status: AnswerStatus | None
     nearest: tuple[NearestFragment, ...] = Field(max_length=3)
     norms_conflict: tuple[NormConflictRow, ...] | None = None
+    manufacturer_contact: ManufacturerContactCitation | None = None
     parts_offers: tuple[PartsOffers, ...] | None = None
     parts_search_notice: str | None = None
 

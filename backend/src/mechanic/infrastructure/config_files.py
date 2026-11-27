@@ -7,7 +7,7 @@ import yaml
 from pydantic import BaseModel, StrictBool, TypeAdapter
 
 from mechanic.application.agent.procedures import ActionForms, ProcedureActions
-from mechanic.application.knowledge import FaultTerms
+from mechanic.application.knowledge import FaultTerms, ManufacturerContact
 from mechanic.domain.delay_cost import DelayCostByEngine, DelayCostRule
 from mechanic.domain.models import AnomalyCode, ManualPage, NonEmptyText
 from mechanic.domain.norms import Norm, ProcedureCondition
@@ -86,6 +86,15 @@ def load_norms(config_dir: Path = DEFAULT_CONFIG_DIR) -> tuple[Norm | ProcedureC
     return TypeAdapter(tuple[Norm | ProcedureCondition, ...]).validate_python(
         _read_yaml(config_dir / "norms.yaml")
     )
+
+
+def load_manufacturer_contacts(
+    config_dir: Path = DEFAULT_CONFIG_DIR,
+) -> dict[str, ManufacturerContact]:
+    entries = TypeAdapter(dict[NonEmptyText, ManufacturerContact | None]).validate_python(
+        _read_yaml(config_dir / "manufacturer_contacts.yaml")
+    )
+    return {doc_id: contact for doc_id, contact in entries.items() if contact is not None}
 
 
 def load_parts_kits(

@@ -4,7 +4,14 @@ from typing import Annotated, Protocol
 
 from pydantic import BaseModel, Field
 
-from mechanic.domain.models import Evidence, NonEmptyText
+from mechanic.domain.models import Evidence, NonEmptyText, PdfPage
+
+
+class ManufacturerContact(BaseModel, extra="forbid", frozen=True):
+    organization: NonEmptyText
+    page: PdfPage
+    chunk_id: NonEmptyText
+    quote: NonEmptyText
 
 
 class FaultTerms(BaseModel, extra="forbid", frozen=True):

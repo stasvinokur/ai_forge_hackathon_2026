@@ -22,6 +22,7 @@ from mechanic.domain.rules.applicability import (
 )
 
 _REPEAT_CHECK = "Запись непригодна для проверки. Повторите запись."
+RERECORD_RECOMMENDATION = "Сначала повторите запись. Осмотр узла по-прежнему доступен."
 _WEAK_SIGNAL = (
     "Проверка показала слабое отклонение. Проследите за ним при следующей проверке."
 )
@@ -31,6 +32,7 @@ _CHECK_ENGINE = "Проверьте карточку машины и компл�
 
 class TriageThresholds(BaseModel, frozen=True):
     preliminary_confidence: Probability
+    rerecord_below: Probability
     grey_zone_score: Probability
     quarantine_confidence: Probability
     critical_score: Probability
@@ -79,6 +81,10 @@ def assess_verdict(
     ):
         return Verdict(color=VerdictColor.GREY, reasons=(_REPEAT_CHECK,))
 
+    rerecord = (
+        diagnosis.confidence is not None
+        and diagnosis.confidence < thresholds.rerecord_below
+    )
     if diagnosis.status == DiagnosisStatus.ANOMALY:
         code = diagnosis.anomaly_type
         if code is None:
@@ -89,6 +95,7 @@ def assess_verdict(
         if applicability is None:
             return Verdict(
                 color=VerdictColor.YELLOW_PRELIMINARY,
+                rerecord_recommended=rerecord,
                 reasons=(
                     "В справочнике нет сведений об этом коде для двигателя машины.",
                     _CHECK_ENGINE,
@@ -97,6 +104,7 @@ def assess_verdict(
         if not applicability.applicable:
             return Verdict(
                 color=VerdictColor.YELLOW_PRELIMINARY,
+                rerecord_recommended=rerecord,
                 reasons=(
                     "Код требует проверки.",
                     inapplicable_code_message(vehicle.engine_model, code),
@@ -111,14 +119,17 @@ def assess_verdict(
     if diagnosis.signal_quality == SignalQuality.WARNING:
         preliminary_reasons.append("В записи есть помехи.")
     if (
-        diagnosis.confidence is None
+        rerecord
+        or diagnosis.confidence is None
         or diagnosis.confidence < thresholds.preliminary_confidence
     ):
         preliminary_reasons.append("Проверка не даёт уверенного результата.")
     if preliminary_reasons:
         preliminary_reasons.append("Проверьте результат осмотром.")
         return Verdict(
-            color=VerdictColor.YELLOW_PRELIMINARY, reasons=tuple(preliminary_reasons)
+            color=VerdictColor.YELLOW_PRELIMINARY,
+            reasons=tuple(preliminary_reasons),
+            rerecord_recommended=rerecord,
         )
 
     if diagnosis.status == DiagnosisStatus.NORMAL:

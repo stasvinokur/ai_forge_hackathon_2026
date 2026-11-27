@@ -29,7 +29,7 @@ class Norm(BaseModel, extra="forbid", frozen=True):
     parameter: NonEmptyText
     engine: NonEmptyText
     value: NormRange | NormTolerance
-    unit: Literal["Н·м", "°", "кПа"]
+    unit: Literal["Н·м", "кгс·м", "°", "кПа"]
     conditions: NonEmptyText
     ref: ManualPage
     quote: NonEmptyText
