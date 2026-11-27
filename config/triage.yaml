@@ -1,6 +1,7 @@
 # Пороги для domain/rules/triage.py. Предварительный вердикт также даётся
 # при signal_quality=warning. Карантин оценивается по последней сессии.
 preliminary_confidence: 0.6
+rerecord_below: 0.5
 grey_zone_score: 0.3
 quarantine_confidence: 0.6
 critical_score: 0.8
