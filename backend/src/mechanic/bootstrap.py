@@ -61,6 +61,7 @@ from mechanic.infrastructure.http.toir import ToirHttpClient
 from mechanic.infrastructure.llm.ollama import OllamaOpenAICompatLLM
 from mechanic.infrastructure.manual_pages import IndexedManualPages
 from mechanic.infrastructure.pdf_renderer import PdfPageRenderer
+from mechanic.infrastructure.persistence.access import SQLiteAccessLog
 from mechanic.infrastructure.persistence.admin import SQLiteAdminJournal
 from mechanic.infrastructure.persistence.auth import SQLiteAuthStore
 from mechanic.infrastructure.persistence.database import Database
@@ -71,8 +72,11 @@ from mechanic.infrastructure.rag.embeddings import EmbeddingIndexError, OllamaEm
 from mechanic.infrastructure.rag.hybrid import HybridSearch
 from mechanic.infrastructure.readiness import DependencyReadiness
 from mechanic.infrastructure.settings import Settings
+from mechanic.presentation.api.access import router as access_router
+from mechanic.presentation.api.access_log import AccessLogMiddleware
 from mechanic.presentation.api.admin import router as admin_router
 from mechanic.presentation.api.app import create_app
+from mechanic.presentation.api.auth import SESSION_COOKIE
 from mechanic.presentation.api.auth import router as auth_router
 from mechanic.presentation.api.costs import router as costs_router
 from mechanic.presentation.api.market_offers import router as market_offers_router
@@ -249,6 +253,7 @@ def build_app(
         app.state.allowed_origins = config.api_origins
         app.state.workshop_ready = False
         app.state.admin_journal = None
+        app.state.access_log = None
         database = Database(config.database_path)
         store = SQLiteAuthStore(database)
         redactor = _journal_redactor(config)
@@ -275,6 +280,12 @@ def build_app(
         app.state.login_rate_limiter = LoginRateLimiter()
         vehicles = None
         if database_ready:
+            access_log = SQLiteAccessLog(database, config.access_log_retention_days)
+            app.state.access_log = access_log
+            try:
+                access_log.purge_expired()
+            except (OSError, SQLiteError) as error:
+                logger.error("Не удалось очистить журнал посещений (%s).", type(error).__name__)
             try:
                 vehicles = JsonVehicleRepo(config.vehicles_path)
             except (OSError, ValueError, KeyError, TypeError) as error:
@@ -388,7 +399,9 @@ def build_app(
             yield
 
     app = create_app(lifespan=lifespan)
+    app.add_middleware(AccessLogMiddleware, session_cookie=SESSION_COOKIE)
     app.include_router(auth_router)
+    app.include_router(access_router)
     app.include_router(readiness_router)
     for router in (workshop_router, chief_router, costs_router, market_offers_router):
         app.include_router(router, dependencies=[Depends(require_workshop_ready)])

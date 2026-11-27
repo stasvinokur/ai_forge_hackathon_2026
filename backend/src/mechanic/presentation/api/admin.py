@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
+from mechanic.application.access import AccessEvent, AccessFilters, AccessVisit
 from mechanic.application.admin import (
     AdminJournal,
     AdminPeriod,
@@ -17,6 +18,7 @@ from mechanic.application.admin import (
     SignalState,
 )
 from mechanic.domain.models import Role, User
+from mechanic.presentation.api.access import AccessJournal
 from mechanic.presentation.api.auth import AuthErrorResponse, require_role
 
 _admin_only = require_role(Role.ADMIN)
@@ -93,3 +95,17 @@ def resolve_signal(
 @router.get("/summary", summary="Сводка по запросам и сигналам")
 def summary(journal: Journal, period: Annotated[AdminPeriod, Query()]) -> AdminSummary:
     return journal.summary(period)
+
+
+@router.get("/access", summary="Лента событий посещений")
+def access_events(
+    journal: AccessJournal, filters: Annotated[AccessFilters, Query()]
+) -> tuple[AccessEvent, ...]:
+    return journal.list_events(filters)
+
+
+@router.get("/access/visits", summary="Сводка визитов")
+def access_visits(
+    journal: AccessJournal, filters: Annotated[AccessFilters, Query()]
+) -> tuple[AccessVisit, ...]:
+    return journal.list_visits(filters)

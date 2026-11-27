@@ -40,10 +40,11 @@ class AuthService:
         credentials = self._users.get(login) if login else None
         return credentials[0] if credentials else None
 
-    def logout(self, token: str | None) -> None:
+    def logout(self, token: str | None) -> User | None:
         user = self.current_user(token)
         if user is not None:
             self._audit.append(user.login, "logout", {})
+        return user
 
     def has_consent(self, user: User) -> bool:
         return self._users.has_consent(user.login)

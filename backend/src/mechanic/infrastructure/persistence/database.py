@@ -321,6 +321,27 @@ _MIGRATIONS = (
         END
         """,
     ),
+    (
+        """
+        CREATE TABLE access_events (
+            id INTEGER PRIMARY KEY,
+            ts TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('api', 'page', 'login', 'login_failed', 'logout')),
+            login TEXT,
+            role TEXT CHECK (role IN ('mechanic', 'chief', 'admin')),
+            method TEXT NOT NULL,
+            path TEXT NOT NULL CHECK (length(path) <= 300),
+            route TEXT,
+            status INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            ip TEXT,
+            user_agent TEXT NOT NULL CHECK (length(user_agent) <= 300),
+            session_hash TEXT
+        )
+        """,
+        "CREATE INDEX access_events_ts ON access_events (ts DESC, id DESC)",
+        "CREATE INDEX access_events_login ON access_events (login, ts DESC, id DESC)",
+    ),
 )
 
 

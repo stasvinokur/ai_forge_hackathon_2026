@@ -8,6 +8,12 @@ from typing import Literal, NotRequired, Protocol, TypedDict
 
 from pydantic import BaseModel, JsonValue
 
+from mechanic.application.access import (
+    AccessEvent,
+    AccessEventData,
+    AccessFilters,
+    AccessVisit,
+)
 from mechanic.application.errors import ExternalServiceError
 from mechanic.application.parts import DraftParts
 from mechanic.application.records import (
@@ -39,6 +45,14 @@ from mechanic.domain.rules.price_benchmark import (
     LaborRate,
     PriceBenchmark,
 )
+
+
+class AccessLog(Protocol):
+    def record(self, events: tuple[AccessEventData, ...]) -> None: ...
+
+    def list_events(self, filters: AccessFilters) -> tuple[AccessEvent, ...]: ...
+
+    def list_visits(self, filters: AccessFilters) -> tuple[AccessVisit, ...]: ...
 
 
 class DiagnosticsPort(Protocol):

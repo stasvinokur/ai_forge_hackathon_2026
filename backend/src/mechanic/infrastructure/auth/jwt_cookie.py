@@ -1,6 +1,7 @@
 """Подпись и проверка JWT для cookie-сессии."""
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import jwt
 from pydantic import SecretStr
@@ -19,6 +20,7 @@ class JwtCookieIssuer:
                 "sub": login,
                 "iat": issued_at,
                 "exp": issued_at + timedelta(seconds=SESSION_TTL_SECONDS),
+                "jti": uuid4().hex,
             },
             self._secret.get_secret_value(),
             algorithm="HS256",

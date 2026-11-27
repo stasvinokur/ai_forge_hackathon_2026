@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     parts_search_enabled: bool = False
 
     database_path: Path = Path("var/mechanic.sqlite")
+    access_log_retention_days: int = Field(default=30, ge=1, le=365_000)
     auth_secret: SecretStr | None = None
     mechanic_login: str | None = None
     mechanic_password: SecretStr | None = None
