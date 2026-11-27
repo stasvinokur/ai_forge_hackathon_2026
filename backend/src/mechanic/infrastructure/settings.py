@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     mock_toir_url: str = "http://localhost:8002"
     vehicles_path: Path = Path("mocks/data/vehicles.json")
     fault_types_path: Path = Path("mocks/data/fault_types.json")
+    task_materials_url: SecretStr | None = None
 
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: SecretStr | None = None
