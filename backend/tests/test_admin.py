@@ -1,7 +1,9 @@
 """Проверки прав администратора, выборок журнала и обновления схемы."""
 
 import json
+import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_urlsafe
 
@@ -10,7 +12,9 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue, SecretStr
 
 from mechanic.bootstrap import build_app
+from mechanic.domain.rules.privacy import JournalRedactor
 from mechanic.infrastructure.persistence import database as database_module
+from mechanic.infrastructure.persistence.admin import SQLiteAdminJournal
 from mechanic.infrastructure.persistence.database import Database
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
 from mechanic.infrastructure.settings import EnvironmentSettings, Settings
@@ -237,6 +241,80 @@ def test_admin_filters_signal_resolution_and_summary(
     }
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("get", "/api/admin/requests/{request_id}"),
+     ("post", "/api/admin/signals/{signal_id}/resolve")],
+)
+def test_admin_not_found_is_documented_in_both_schemas(method: str, path: str) -> None:
+    checked_in = Path(__file__).resolve().parents[2] / "frontend/src/infrastructure/api/openapi.json"
+    generated = json.loads(checked_in.read_text(encoding="utf-8"))
+    for schema in (build_app().openapi(), generated):
+        response = schema["paths"][path][method]["responses"].get("404")
+        assert response and response["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/AuthErrorResponse"
+        }
+
+
+def test_signal_page_uses_sparse_index_after_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = 0
+
+    def count_steps() -> int:
+        nonlocal steps
+        steps += 100
+        return 0
+
+    class ObservedDatabase(Database):
+        @contextmanager
+        def connect(
+            self, *, read_only: bool = False, timeout: float = 5
+        ) -> Iterator[sqlite3.Connection]:
+            with super().connect(read_only=read_only, timeout=timeout) as conn:
+                conn.set_progress_handler(count_steps, 100)
+                yield conn
+
+    database = ObservedDatabase(tmp_path / "signal-page.sqlite")
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "_MIGRATIONS", database_module._MIGRATIONS[:10])
+        database.initialize()
+    with database.connect() as conn:
+        conn.executemany(
+            "INSERT INTO audit_log (ts, login, event, details) VALUES (?, 'worker', 'agent_turn', ?)",
+            (
+                ("2026-11-27T08:00:00+00:00", json.dumps({
+                    "vehicle_id": "A", "answer_status": "conflict" if n % 1000 == 0 else "answered",
+                    "model_failed": n == 0,
+                }))
+                for n in range(25_000)
+            ),
+        )
+        conn.execute(
+            """INSERT INTO admin_signal_resolutions (audit_id, type, login, resolved_at)
+            VALUES (1, 'error', 'admin', '2026-11-27T09:00:00+00:00')"""
+        )
+    database.initialize()
+    store = SQLiteMechanicStore(database)
+    store.record_turn(
+        "worker", "A", None, "Вопрос",
+        {"status": "refused", "refusal_reason": "inapplicable", "sections": {}},
+        {"model_failed": True},
+    )
+
+    journal = SQLiteAdminJournal(database, JournalRedactor(), None)
+    steps = 0
+    open_signals = journal.list_signals("open", offset=0, limit=30)
+    assert [signal.id for signal in open_signals] == [
+        "25001:error", "25001:inapplicable", "25001:refused",
+        *(f"{n}:conflict" for n in range(24001, 0, -1000)),
+    ]
+    assert [item.id for item in journal.list_signals("resolved", offset=0, limit=30)] == [
+        "1:error"
+    ]
+    assert steps < 5_000, steps
+
+
 def test_migrate_v9_preserves_users_consent_quota_and_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -265,7 +343,7 @@ def test_migrate_v9_preserves_users_consent_quota_and_history(
         )
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (10,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (11,)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
             "SELECT login, role, password_hash, disabled FROM users"

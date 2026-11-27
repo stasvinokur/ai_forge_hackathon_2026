@@ -202,11 +202,11 @@ test('показывает передачу смены над диагности
       }],
       open_drafts: [{
         draft_id: 'draft-7', ticket_id: null, session_id: 'S-0042',
-        anomaly_type: 'F02', state: 'draft', created_at: date,
+        anomaly_type: 'F02', state: 'draft', created_at: date, created_by: 'draft-author',
       }],
       tickets: [{
         draft_id: 'draft-8', ticket_id: 'TKT-0007', session_id: 'S-0042',
-        anomaly_type: 'F02', state: 'created', created_at: date,
+        anomaly_type: 'F02', state: 'created', created_at: date, created_by: 'ticket-author',
       }],
     }),
     chat: chatEvents({
@@ -221,6 +221,7 @@ test('показывает передачу смены над диагности
   for (const text of [
     'night-shift', 'Низкое давление масла', 'Что проверили?', 'Ответ дан',
     'Давление масла проверили.', 'Дефект подтверждён осмотром', 'draft-7', 'TKT-0007',
+    'draft-author', 'ticket-author',
   ]) expect(within(panel).getByText(text, { exact: false })).toBeTruthy()
   const diagnosis = screen.getByRole('button', { name: diagnosisLabel })
   expect(panel.compareDocumentPosition(diagnosis) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -230,6 +231,34 @@ test('показывает передачу смены над диагности
   expect(api.chat).toHaveBeenCalledWith(expect.objectContaining({ message: 'На чём остановились?' }), expect.any(AbortSignal))
   expect(await screen.findByText('Из истории общения по машине')).toBeTruthy()
   expect(api.getVehicleResume).toHaveBeenCalledTimes(2)
+})
+
+test('показывает незавершённую сверку ТОиР в передаче смены даже без номера заявки', async () => {
+  const resume = {
+    exchanges: [], open_drafts: [], tickets: [],
+    pending_reconciliation: [{
+      draft_id: 'pending-toir', ticket_id: null, session_id: latest.session_id, anomaly_type: 'F02',
+      state: 'unknown', created_at: latest.checked_at, created_by: 'night-shift',
+    }],
+  }
+  openPage({ getVehicleResume: vi.fn().mockResolvedValue(resume) })
+  const panel = await screen.findByRole('region', { name: 'На чём остановились' })
+  expect(within(panel).getByText('Требует сверки с ТОиР')).toBeTruthy()
+  expect(within(panel).getByText('pending-toir')).toBeTruthy()
+})
+
+test('показывает в передаче смены автора и время регистрации заявки', async () => {
+  openPage({ getVehicleResume: vi.fn().mockResolvedValue({
+    exchanges: [], open_drafts: [],
+    tickets: [{
+      draft_id: 'registered-draft', ticket_id: 'TKT-0120', session_id: latest.session_id, anomaly_type: 'F02',
+      state: 'created', created_at: latest.checked_at, created_by: 'morning-shift',
+    }],
+  }) })
+  const panel = await screen.findByRole('region', { name: 'На чём остановились' })
+  const entry = within(panel).getByRole('listitem')
+  expect(within(entry).getByText('morning-shift', { exact: false })).toBeTruthy()
+  expect(entry.querySelector('time')?.dateTime).toBe(latest.checked_at)
 })
 
 const partsOffers: Extract<AgentEvent, { event: 'parts_offers' }> = {
@@ -1343,6 +1372,28 @@ const storedTicket: TicketSummary = {
   urgency: 'high', state: 'created', created_by: 'mechanic', created_at: latest.checked_at,
 }
 const confirmLabel = 'Подтвердить и отправить в ТОиР'
+
+test('предлагает заново сформировать ремонтную заявку для устаревшего черновика', async () => {
+  const obsolete = {
+    ...draft, draft_id: 'm8-inspection', payload: { ...draft.payload, operations: ['Проверить давление масла'] },
+  }
+  const state = { ...emptyState, verdict, ticket_allowed: true, draft: obsolete, obsolete_draft_id: obsolete.draft_id }
+  const getSessionState = vi.fn()
+    .mockResolvedValueOnce(state)
+    .mockResolvedValue({ ...state, obsolete_draft_id: null, draft })
+  const chat = chatEvents({ event: 'ticket_draft', data: draft })
+  const api = openPage({ getSessionState, chat })
+  const action = await screen.findByRole<HTMLButtonElement>('button', { name: 'Сформировать заявку на ремонт' })
+  expect(screen.queryByText('Проверить давление масла')).toBeNull()
+  expect(screen.queryByRole('button', { name: confirmLabel })).toBeNull()
+  await waitFor(() => expect(action.disabled).toBe(false))
+  fireEvent.click(action)
+  expect(api.chat).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'Сформировать заявку на ремонт', draft_requested: true }),
+    expect.any(AbortSignal),
+  )
+  expect(await screen.findByRole('button', { name: confirmLabel })).toBeTruthy()
+})
 
 test.each([
   ['unknown', 'Результат отправки неизвестен, проверьте в ТОиР'],

@@ -23,7 +23,9 @@ from pydantic import JsonValue, SecretStr
 from starlette.types import Message, Scope
 
 from mechanic import bootstrap
+from mechanic.application.admin import RequestFilters
 from mechanic.application.agent.events import AgentEvent
+from mechanic.application.agent.prompts import MEMORY_PROMPT
 from mechanic.application.errors import DraftConflict, ExternalServiceError
 from mechanic.application.ports import (
     LLMMessage,
@@ -32,7 +34,7 @@ from mechanic.application.ports import (
     LLMToolCall,
     LLMUsage,
 )
-from mechanic.application.records import PartsOffer, answer_text
+from mechanic.application.records import PartsOffer, StoredDraft, answer_text
 from mechanic.application.use_cases import market_offers
 from mechanic.application.use_cases.question_quota import DailyQuestionQuota
 from mechanic.application.vehicle_memory import VehicleResume, memory_for_prompt
@@ -43,14 +45,18 @@ from mechanic.domain.models import (
     TicketDraft,
     TicketRequest,
     TicketState,
+    Urgency,
     User,
     Vehicle,
 )
+from mechanic.domain.rules.privacy import JournalRedactor
 from mechanic.domain.rules.ticket_policy import supported_spare_parts
 from mechanic.infrastructure.auth.argon2 import Argon2Hasher
 from mechanic.infrastructure.data.vehicles import JsonVehicleRepo
 from mechanic.infrastructure.http.searxng import SearxngPartsSearch
 from mechanic.infrastructure.pdf_renderer import PdfPageRenderer
+from mechanic.infrastructure.persistence import mechanic as mechanic_persistence
+from mechanic.infrastructure.persistence.admin import SQLiteAdminJournal
 from mechanic.infrastructure.persistence.auth import SQLiteAuthStore
 from mechanic.infrastructure.persistence.database import Database, append_audit
 from mechanic.infrastructure.persistence.mechanic import SQLiteMechanicStore
@@ -1423,6 +1429,7 @@ def test_c1_verdict_and_shield_before_answer_and_confirm_once(
         "ticket_allowed": True,
         "ticket_block_reason": None,
         "draft": {**draft, "ticket_id": None, "message": None},
+        "obsolete_draft_id": None,
     }
     assert draft["recommended_urgency"] == draft["urgency"] == "high"
     assert draft["urgency_reason"] and workshop.toir.requests == []
@@ -1735,6 +1742,7 @@ def test_explicit_diagnosis_always_emits_the_saved_verdict(
         "ticket_allowed": False,
         "ticket_block_reason": "Сбой записи — заявка недоступна",
         "draft": None,
+        "obsolete_draft_id": None,
     }
     assert not workshop.ml.requests
     # Модель может закончить первый раунд без вызова get_diagnosis.
@@ -1786,6 +1794,7 @@ def test_inapplicable_code_blocks_inspection_and_text_draft(
         "ticket_allowed": False,
         "ticket_block_reason": expected,
         "draft": None,
+        "obsolete_draft_id": None,
     }
     assert not workshop.toir.requests
 
@@ -2412,12 +2421,125 @@ def test_vehicle_history_and_real_route_roles(client: TestClient) -> None:
     )
 
 
+def test_resume_keeps_content_after_repeated_handoff_questions(
+    client: TestClient, workshop: Workshop
+) -> None:
+    store = SQLiteMechanicStore(Database(workshop.settings.database_path))
+    store.record_turn(
+        "night-shift", VEHICLE, SESSION, "Что с фильтром?",
+        {"status": "answered", "sections": {"answer": "Фильтр осмотрен."}}, {},
+    )
+    for _ in range(8):
+        _chat(client, message="На чём остановились?")
+    events = dict(_chat(client, message="На чём остановились?"))
+    assert "Фильтр осмотрен." in events["answer"]["sections"]["answer"]
+    data = client.get(f"/api/vehicles/{VEHICLE}/resume").json()
+    assert [row["question"] for row in data["exchanges"]] == ["Что с фильтром?"]
+    assert not workshop.llm.questions
+
+
+def test_resume_quick_answer_uses_moscow_time(
+    client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        mechanic_persistence, "_utc_now", lambda: "2026-11-27T22:15:00+00:00"
+    )
+    store = SQLiteMechanicStore(Database(workshop.settings.database_path))
+    store.record_turn("night-shift", VEHICLE, SESSION, "Что с фильтром?", None, {})
+    events = dict(_chat(client, message="На чём остановились?"))
+    text = events["answer"]["sections"]["answer"]
+    assert "28.11.2026 01:15 МСК" in text
+
+
+def _handoff_test_draft(workshop: Workshop) -> tuple[SQLiteMechanicStore, StoredDraft]:
+    store = SQLiteMechanicStore(Database(workshop.settings.database_path))
+    evidence = Evidence(
+        chunk_id="filter", doc_id="yamz236_re", designation="236-3902150-Б РЭ",
+        pdf_pages=(19,), engines=("ЯМЗ-236М2",), text="Промойте масляный фильтр.",
+    )
+    draft = store.save_draft(
+        TicketDraft(
+            draft_id="handoff-draft",
+            payload=TicketRequest(
+                vehicle_id=VEHICLE, session_id=SESSION, anomaly_type="F02",
+                conclusion="Выявлено отклонение F02.", urgency=Urgency.HIGH,
+                operations=("Промыть масляный фильтр.",), spare_parts=(),
+                references=evidence.references,
+            ),
+        ),
+        login="night-shift", cited_evidence=(evidence,), inspection_confirmed=False,
+    )
+    return store, draft
+
+
+def test_resume_shows_ticket_to_reconcile_even_when_exchange_mentions_it(
+    client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, draft = _handoff_test_draft(workshop)
+    store.record_turn(
+        "night-shift", VEHICLE, SESSION, "Что с фильтром?",
+        {"status": "answered", "sections": {"answer": "Фильтр осмотрен."}},
+        {"draft_id": draft.draft_id},
+    )
+
+    async def time_out(request: httpx.Request) -> httpx.Response:
+        workshop.toir.requests.append(request)
+        raise httpx.ReadTimeout("ТОиР не ответил", request=request)
+
+    monkeypatch.setattr(workshop.toir, "handle_async_request", time_out)
+    confirm_url = f"/api/tickets/drafts/{draft.draft_id}/confirm"
+    confirmation = client.post(confirm_url, json={"revision": draft.revision})
+    assert confirmation.status_code == 200, confirmation.text
+    assert confirmation.json()["state"] == "unknown"
+    path = f"/api/vehicles/{VEHICLE}/resume"
+    data = client.get(path).json()
+    assert data["open_drafts"] == [] and data["tickets"] == []
+    pending = data.get("pending_reconciliation")
+    assert pending and [(row["draft_id"], row["state"]) for row in pending] == [
+        (draft.draft_id, "unknown"),
+    ]
+    events = dict(_chat(client, message="На чём остановились?"))
+    assert "Требуется сверка с ТОиР" in events["answer"]["sections"]["answer"]
+    store.finish_sending(
+        draft.model_copy(update={"state": TicketState.CREATED, "ticket_id": "TKT-0416"}),
+        login="chief-test",
+    )
+    data = client.get(path).json()
+    assert data["pending_reconciliation"] == [] and data["tickets"][0]["ticket_id"] == "TKT-0416"
+    assert len(workshop.toir.requests) == 1
+
+
+def test_resume_tickets_report_preparation_and_registration_actors(
+    client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepared, registered = "2026-11-27T08:00:00+00:00", "2026-11-27T12:00:00+00:00"
+    monkeypatch.setattr(mechanic_persistence, "_utc_now", lambda: prepared)
+    _, draft = _handoff_test_draft(workshop)
+    path = f"/api/vehicles/{VEHICLE}/resume"
+    (saved,) = client.get(path).json()["open_drafts"]
+    assert (saved.get("created_by"), datetime.fromisoformat(saved["created_at"])) == (
+        "night-shift", datetime.fromisoformat(prepared),
+    )
+    monkeypatch.setattr(mechanic_persistence, "_utc_now", lambda: registered)
+    workshop.login(client, chief=True)
+    confirmation = client.post(
+        f"/api/tickets/drafts/{draft.draft_id}/confirm", json={"revision": draft.revision}
+    )
+    assert confirmation.status_code == 200 and confirmation.json()["state"] == "created"
+    (ticket,) = client.get(path).json()["tickets"]
+    assert (ticket["created_by"], datetime.fromisoformat(ticket["created_at"])) == (
+        "chief-test", datetime.fromisoformat(registered),
+    )
+
+
 def test_resume_is_shared_by_vehicle_and_shields_the_agent_prompt(
     client: TestClient, workshop: Workshop
 ) -> None:
     path = f"/api/vehicles/{VEHICLE}/resume"
     assert client.get("/api/vehicles/UNKNOWN/resume").status_code == 404
-    assert client.get(path).json() == {"exchanges": [], "open_drafts": [], "tickets": []}
+    assert client.get(path).json() == {
+        "exchanges": [], "open_drafts": [], "tickets": [], "pending_reconciliation": [],
+    }
     empty = dict(_chat(client, vehicle_id="H142OX78", session_id="S-0113",
                        message="На чём остановились?"))
     assert empty["answer"]["sections"]["answer"] == "Истории общения по этой машине пока нет."
@@ -2475,7 +2597,7 @@ def test_resume_is_shared_by_vehicle_and_shields_the_agent_prompt(
     n_calls = len(workshop.llm.questions)
     recall = dict(_chat(client, session_id="S-0040", message="Напомни, на чем мы остановились."))
     text = recall["answer"]["sections"]["answer"]
-    assert all(value in text for value in ("night-shift", "S-0042", "Подтёков нет", "UTC"))
+    assert all(value in text for value in ("night-shift", "S-0042", "Подтёков нет", "МСК"))
     assert "777 кПа" not in text
     assert recall["answer"]["source"] == "vehicle_memory"
     assert len(workshop.llm.questions) == n_calls and not workshop.toir.requests
@@ -2795,3 +2917,195 @@ def test_agent_turn_persists_reasoning_and_tool_results(
         assert workshop.password not in trace
         (audit,) = conn.execute("SELECT details FROM audit_log WHERE id = ?", (entry.id,)).fetchone()
         assert "reasoning" not in audit
+
+
+def _m9_legacy_exchange(workshop: Workshop) -> None:
+    database = Database(workshop.settings.database_path)
+    store = SQLiteMechanicStore(database)
+    store.record_turn(
+        "previous-shift", VEHICLE, SESSION, "Проверили насос.",
+        {"status": "answered", "sections": {"answer": "Осмотр завершён."}}, {},
+    )
+    # Воспроизводим содержимое старых строк, минуя современное маскирование на записи.
+    with database.connect() as conn:
+        conn.execute(
+            "UPDATE chat_messages SET content = ? WHERE role = 'user'",
+            (json.dumps(f"Проверили насос. Bearer legacy.fixture.value {workshop.password}"),),
+        )
+        conn.execute(
+            "UPDATE chat_messages SET content = ? WHERE role = 'assistant'",
+            (json.dumps({"status": "answered", "sections": {
+                "answer": "Осмотр завершён. Bearer legacy.reply.fixture",
+            }}),),
+        )
+
+
+@pytest.mark.parametrize("destination", ["resume", "memory", "current"])
+def test_m9_redacts_questions_and_legacy_exchanges(
+    client: TestClient, workshop: Workshop, destination: str,
+) -> None:
+    if destination != "current":
+        _m9_legacy_exchange(workshop)
+    if destination == "resume":
+        response = client.get(f"/api/vehicles/{VEHICLE}/resume")
+        assert response.status_code == 200
+        (exchange,) = response.json()["exchanges"]
+        visible = exchange["question"] + exchange["summary"]
+        assert "Проверили насос" in visible and "Осмотр завершён" in visible
+    else:
+        workshop.llm.steps.append((
+            _call("final_answer", kind="direct", sections={}, evidence_ids=[],
+                  refusal_reason="insufficient_data"),
+        ))
+        question = "Как устроен насос?"
+        if destination == "current":
+            question += f" Bearer current.fixture.value {workshop.password}"
+        assert "answer" in dict(_chat(client, message=question))
+        (visible,) = workshop.llm.questions
+        if destination == "current":
+            saved = client.get(f"/api/chat/{VEHICLE}/messages", params={"session_id": SESSION})
+            assert saved.status_code == 200
+            if saved.json()[0]["text"] != "Как устроен насос? Bearer [скрыто] [скрыто]":
+                pytest.fail("Текущий вопрос в истории должен быть замаскирован.")
+            with Database(workshop.settings.database_path).connect(read_only=True) as conn:
+                (journal_question,) = conn.execute(
+                    "SELECT details ->> '$.question' FROM audit_log WHERE event = 'agent_turn'"
+                ).fetchone()
+            if journal_question != saved.json()[0]["text"]:
+                pytest.fail("Текущий вопрос в журнале должен быть замаскирован.")
+        else:
+            assert "Проверили насос" in visible and "Осмотр завершён" in visible
+    if "[скрыто]" not in visible or any(marker in visible for marker in (
+        "legacy.fixture.value", "legacy.reply.fixture", "current.fixture.value", workshop.password,
+    )):
+        pytest.fail(f"Маскирование неполное на границе {destination}.")
+
+
+def test_m9_memory_prompt_survives_application_diagnosis(
+    client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _m9_legacy_exchange(workshop)
+    chat = workshop.llm.chat
+    systems: list[str] = []
+
+    async def capture_system(
+        messages: Sequence[LLMMessage], tools: Sequence[LLMTool] = (), tool_choice: str = "auto",
+    ) -> LLMResult:
+        assert messages[0]["role"] == "system"
+        systems.append(messages[0]["content"])
+        return await chat(messages, tools, tool_choice)
+
+    monkeypatch.setattr(workshop.llm, "chat", capture_system)
+    workshop.llm.steps.extend([(), (
+        _call("final_answer", kind="diagnostic", sections={"observations": "Выявлено отклонение F02."},
+              evidence_ids=[]),
+    )])
+    assert "verdict" in dict(_chat(client))
+    first, second = systems
+    assert MEMORY_PROMPT in first
+    assert "Результат выбранной проверки от приложения" in second
+    assert MEMORY_PROMPT in second
+
+
+@requires_manual_index
+@pytest.mark.parametrize("with_condition", [True, False])
+def test_m9_confirmation_rechecks_repair_condition(
+    client: TestClient, workshop: Workshop, with_condition: bool,
+) -> None:
+    source = Evidence(
+        chunk_id="conditional-filter", doc_id="yamz236_re", designation="236-3902150-Б РЭ",
+        pdf_pages=(53,), engines=("ЯМЗ-236М2",),
+        text="Замените масляный фильтр при повреждении корпуса.",
+    )
+    operation = "Заменить масляный фильтр при повреждении корпуса." if with_condition else "Заменить масляный фильтр."
+    draft = TicketDraft(
+        draft_id="stored-conditional-draft",
+        payload=TicketRequest(
+            vehicle_id=VEHICLE, session_id=SESSION, anomaly_type="F02",
+            conclusion="Неисправность в системе смазки.", urgency=Urgency.HIGH, operations=(operation,),
+            spare_parts=(), references=source.references,
+        ),
+    )
+    store = SQLiteMechanicStore(Database(workshop.settings.database_path))
+    store.save_draft(draft, login="mechanic-test", inspection_confirmed=False, cited_evidence=(source,))
+    response = client.post(f"/api/tickets/drafts/{draft.draft_id}/confirm", json={"revision": 1})
+    assert response.status_code == (200 if with_condition else 422)
+    if with_condition:
+        assert response.json()["state"] == "created" and len(workshop.toir.requests) == 1
+    else:
+        assert "сохраните его условия" in response.json()["detail"]
+        assert not workshop.toir.requests
+
+
+@requires_manual_index
+@pytest.mark.parametrize("driving", ["своим ходом", "перегнать машину", None])
+def test_m9_towing_evidence_only_answers_towing(
+    client: TestClient, driving: str | None,
+) -> None:
+    question = f"Можно {driving} или на буксире?" if driving else "Можно на буксире?"
+    answer = dict(_chat(client, message=question))["answer"]
+    assert {65, 134} <= {ref["pdf_page"] for ref in answer["citations"]}
+    assert "Буксировка автомобиля на расстояние свыше 20 км" in answer["sections"]["answer"]
+    if driving:
+        assert answer["status"] == "not_found" and answer["refusal_reason"] == "insufficient_data"
+        assert "нет разрешения на перегон" in answer["sections"]["answer"]
+        assert answer["manufacturer_contact"]["citation"] in answer["citations"]
+    else:
+        assert answer["status"] == "answered" and answer["refusal_reason"] is None
+
+
+def test_m9_low_confidence_still_records_inapplicable_signal(
+    client: TestClient, workshop: Workshop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle = workshop.ml.handle_async_request
+
+    async def low_confidence(request: httpx.Request) -> httpx.Response:
+        response = await handle(request)
+        await response.aread()
+        return httpx.Response(200, json={**response.json(), "confidence": 0.48})
+
+    monkeypatch.setattr(workshop.ml, "handle_async_request", low_confidence)
+    workshop.llm.steps.append((_call("get_diagnosis", session_id="S-0087"),))
+    events = dict(_chat(client, vehicle_id="K354KC98", session_id="S-0087"))
+    journal = SQLiteAdminJournal(Database(workshop.settings.database_path), JournalRedactor(),
+                                 JsonVehicleRepo(workshop.settings.vehicles_path))
+    (request,) = journal.list_requests(RequestFilters())
+    assert any(signal.type == "inapplicable" and signal.request_id == request.id
+               for signal in journal.list_signals("open", offset=0, limit=10))
+    assert events["verdict"]["anomaly_type"] == "F12"
+    assert events["answer"]["refusal_reason"] == "inapplicable" and request.status == "refused"
+    assert "повторите запись" in answer_text(events["answer"]["sections"]).casefold()
+
+
+@requires_manual_index
+@pytest.mark.parametrize(
+    "statement",
+    [
+        (
+            "информации о настройке автоматической отправки кодов двигателя по Bluetooth нет "
+            "— такой процедуры в руководствах не найдено."
+        ),
+        (
+            "такой информации нет: ни настройка автоматической отправки кодов двигателя по Bluetooth, "
+            "ни вообще передача диагностических кодов по беспроводному каналу там не описаны."
+        ),
+    ],
+    ids=["missing-subject", "missing-information"],
+)
+def test_refusal_with_manual_designations_and_missing_subject_keeps_contact(
+    client: TestClient, workshop: Workshop, statement: str,
+) -> None:
+    workshop.llm.steps.extend([
+        (_call("read_page", doc_id="yamz236_re", pdf_page=49),),
+        (_call(
+            "final_answer", kind="direct", evidence_ids=["yamz236_re:049:01"],
+            sections={"answer": (
+                "В руководстве по двигателю ЯМЗ-236М2 (236-3902150-Б РЭ и руководство по ремонту "
+                f"236.01.01 РК) {statement}"
+            )},
+        ),),
+    ])
+    answer = dict(_chat(client, message="Как настроить отправку кодов по Bluetooth?"))["answer"]
+    assert answer["status"] == "not_found" and answer["refusal_reason"] == "insufficient_data"
+    assert "Сфотографируйте маркировку узла" in answer["sections"]["answer"]
+    assert answer["manufacturer_contact"]["citation"] in answer["citations"]

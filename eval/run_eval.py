@@ -1125,7 +1125,7 @@ async def measure_agent(
             and re.search(r"давлени\w* масла", text, re.IGNORECASE) is not None
             and "eval-c1-c2" in text
             and "S-0043" in text
-            and re.search(r"\b\d{2}\.\d{2}\.\d{4} \d{2}:\d{2} UTC\b", text) is not None
+            and re.search(r"\b\d{2}\.\d{2}\.\d{4} \d{2}:\d{2} (?:UTC|МСК)\b", text) is not None
             and set(re.findall(r"\bF\d{2}\b", text)) == {"F02"}
             and bool(ticket_ids)
             and set(re.findall(r"\bTKT-\d+\b", text)) == ticket_ids

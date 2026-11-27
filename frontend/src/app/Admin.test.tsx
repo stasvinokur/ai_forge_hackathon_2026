@@ -1,7 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, expect, test, vi } from 'vitest'
+import { AuthProvider } from '../application/auth'
 import type { AdminRequest, AdminRequestDetail, AdminSignal } from '../domain/admin'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
+import { AuthGuard } from '../presentation/components/AuthGuard'
+import { AdminRequestPage } from '../presentation/pages/admin/AdminRequestPage'
+import { AdminRequestsPage } from '../presentation/pages/admin/AdminRequestsPage'
+import { AdminSignalsPage } from '../presentation/pages/admin/AdminSignalsPage'
 import { App } from './App'
 
 const row: AdminRequest = {
@@ -66,7 +73,48 @@ function openAdmin(path: string) {
   return fetcher
 }
 
-afterEach(cleanup)
+const adminSession = { login: 'admin', role: 'admin', consent_granted: true }
+const mechanicSession = { login: 'mechanic', role: 'mechanic', consent_granted: true }
+const adminCache = { queryKey: ['admin'] }
+const requestKey = ['admin', 'request', '17']
+const sessionChangeKey = 'mechanic:auth-session'
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void
+  const promise = new Promise<Response>((complete) => { resolve = complete })
+  return { promise, resolve }
+}
+
+function openAdminRoute(path: string, fetcher: typeof fetch) {
+  const api = createMechanicApi(fetcher)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <AuthProvider api={api}>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route element={<AuthGuard access="admin" />}>
+              <Route path="/admin" element={<AdminSignalsPage api={api} />} />
+              <Route path="/admin/requests" element={<AdminRequestsPage api={api} />} />
+              <Route path="/admin/requests/:id" element={<AdminRequestPage api={api} />} />
+            </Route>
+            <Route element={<AuthGuard access="mechanic" />}>
+              <Route path="/mechanic" element={<h1>Рабочее место механика</h1>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>
+    </QueryClientProvider>,
+  )
+  return client
+}
+
+afterEach(() => {
+  cleanup()
+  focusManager.setFocused(undefined)
+  vi.useRealTimers()
+  window.localStorage.removeItem(sessionChangeKey)
+})
 
 test('сигналы открываются по умолчанию и после отметки переходят в разобранные', async () => {
   const fetcher = openAdmin('/admin')
@@ -119,4 +167,160 @@ test('сводка показывает счётчики и топы за выб
   fireEvent.change(screen.getByLabelText('Дата по'), { target: { value: '2026-11-27' } })
   fireEvent.click(screen.getByRole('button', { name: 'Показать за период' }))
   await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/admin/summary?date_to=2026-11-27', expect.anything()))
+})
+
+test('статус 403 скрывает трейс и очищает админский кэш до чтения тела ошибки и ответа /me', async () => {
+  const session = deferredResponse()
+  const getSession = vi.fn().mockResolvedValueOnce(Response.json(adminSession)).mockReturnValue(session.promise)
+  const getRequest = vi.fn().mockResolvedValueOnce(Response.json(detail))
+    .mockImplementation(() => new Response(new ReadableStream(), { status: 403 }))
+  const client = openAdminRoute('/admin/requests/17', (path) => path === '/api/auth/me' ? getSession() : getRequest())
+  expect(await screen.findByText('Сохранённый ответ помощника.')).toBeTruthy()
+  client.setQueryData(['admin', 'requests'], [row])
+
+  void client.refetchQueries({ queryKey: requestKey })
+
+  await waitFor(() => expect(screen.queryByText('Сохранённый ответ помощника.')).toBeNull())
+  expect(client.getQueriesData(adminCache)).toEqual([])
+  expect(getSession).toHaveBeenCalledTimes(2)
+  session.resolve(Response.json(mechanicSession))
+  expect(await screen.findByRole('heading', { name: 'Рабочее место механика' })).toBeTruthy()
+})
+
+test('смена сессии в другой вкладке скрывает данные и отменяет выполняющийся админский запрос', async () => {
+  const session = deferredResponse()
+  const request = deferredResponse()
+  const getSession = vi.fn().mockResolvedValueOnce(Response.json(adminSession)).mockReturnValue(session.promise)
+  const getRequest = vi.fn<(_: RequestInit | undefined) => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json(detail)).mockReturnValue(request.promise)
+  const client = openAdminRoute('/admin/requests/17', (path, init) => path === '/api/auth/me' ? getSession() : getRequest(init))
+  expect(await screen.findByText('Сохранённый ответ помощника.')).toBeTruthy()
+  client.setQueryData(['admin', 'requests'], [row])
+  void client.refetchQueries({ queryKey: requestKey })
+  const oldRequest = getRequest.mock.lastCall?.[0]?.signal
+  expect(oldRequest?.aborted).toBe(false)
+
+  fireEvent(window, new StorageEvent('storage', { key: sessionChangeKey, newValue: 'session-changed' }))
+
+  await waitFor(() => expect(screen.queryByText('Сохранённый ответ помощника.')).toBeNull())
+  expect(oldRequest?.aborted).toBe(true)
+  expect(client.getQueriesData(adminCache)).toEqual([])
+  expect(getSession).toHaveBeenCalledTimes(2)
+  request.resolve(Response.json(detail))
+  session.resolve(Response.json(mechanicSession))
+  expect(await screen.findByRole('heading', { name: 'Рабочее место механика' })).toBeTruthy()
+  expect(client.getQueriesData(adminCache)).toEqual([])
+})
+
+test('при возврате фокуса проверяет роль и очищает админский кэш без события из другой вкладки', async () => {
+  const getSession = vi.fn().mockResolvedValueOnce(Response.json(adminSession))
+    .mockResolvedValueOnce(Response.json({ ...mechanicSession, login: adminSession.login }))
+  const client = openAdminRoute('/admin/requests/17', async (path) => path === '/api/auth/me' ? getSession() : Response.json(detail))
+  expect(await screen.findByText('Сохранённый ответ помощника.')).toBeTruthy()
+
+  focusManager.setFocused(false)
+  focusManager.setFocused(true)
+
+  expect(await screen.findByRole('heading', { name: 'Рабочее место механика' })).toBeTruthy()
+  expect(getSession).toHaveBeenCalledTimes(2)
+  expect(client.getQueriesData(adminCache)).toEqual([])
+})
+
+test('403 при разборе сигнала удаляет данные и оставляет возможность повтора и выхода, если /me всё ещё возвращает админа', async () => {
+  const getSignals = vi.fn(() => Response.json([openSignal]))
+  const client = openAdminRoute('/admin', async (input) => {
+    const { pathname } = new URL(String(input), window.location.origin)
+    if (pathname === '/api/auth/me') return Response.json(adminSession)
+    if (pathname === '/api/admin/signals') return getSignals()
+    return Response.json({}, { status: 403 })
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Разобрано' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить отметку' }))
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Нет доступа к администрированию.')
+  expect(screen.getByRole('button', { name: 'Выйти' })).toBeTruthy()
+  expect(screen.queryByText(openSignal.question)).toBeNull()
+  expect(client.getQueriesData(adminCache)).toEqual([])
+  expect(client.getMutationCache().getAll()).toEqual([])
+  expect(getSignals).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+  expect(await screen.findByText(openSignal.question)).toBeTruthy()
+  expect(getSignals).toHaveBeenCalledTimes(2)
+})
+
+test('успешные вход и выход отправляют разные уведомления о смене сессии', async () => {
+  window.history.replaceState(null, '', '/login')
+  const api = createMechanicApi(async (path) => {
+    if (path === '/api/auth/login') return Response.json(adminSession)
+    if (path === '/api/auth/logout') return new Response(null, { status: 204 })
+    if (path === '/api/auth/me') return Response.json({}, { status: 401 })
+    return Response.json([])
+  })
+  render(<App api={api} />)
+  await screen.findByRole('heading', { name: 'Вход в систему' })
+  fireEvent.change(screen.getByLabelText('Логин'), { target: { value: adminSession.login } })
+  fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: crypto.randomUUID() } })
+  fireEvent.click(screen.getByRole('button', { name: 'Войти' }))
+
+  await screen.findByRole('heading', { name: 'Администрирование' })
+  const logout = screen.getByRole<HTMLButtonElement>('button', { name: 'Выйти' })
+  expect(logout.disabled).toBe(false)
+  const loginNotification = window.localStorage.getItem(sessionChangeKey)
+  expect(loginNotification).toBeTruthy()
+  fireEvent.click(logout)
+
+  expect(await screen.findByRole('heading', { name: 'Вход в систему' })).toBeTruthy()
+  const logoutNotification = window.localStorage.getItem(sessionChangeKey)
+  expect(logoutNotification).toBeTruthy()
+  expect(logoutNotification).not.toBe(loginNotification)
+})
+
+test.each([
+  ['/admin', '/api/admin/signals', openSignal],
+  ['/admin/requests', '/api/admin/requests', row],
+] as const)('маршрут %s обновляется каждые 15 секунд и по фокусу, сохраняя видимые строки', async (path, endpoint, item) => {
+  vi.useFakeTimers()
+  focusManager.setFocused(true)
+  const poll = deferredResponse()
+  const onFocus = deferredResponse()
+  const sessionOnFocus = deferredResponse()
+  const getSession = vi.fn().mockResolvedValueOnce(Response.json(adminSession)).mockReturnValue(sessionOnFocus.promise)
+  const getItems = vi.fn().mockResolvedValueOnce(Response.json([item]))
+    .mockReturnValueOnce(poll.promise).mockReturnValueOnce(onFocus.promise)
+  openAdminRoute(path, async (input) => {
+    const { pathname } = new URL(String(input), window.location.origin)
+    if (pathname === '/api/auth/me') return getSession()
+    if (pathname === endpoint) return getItems()
+    return Response.json({}, { status: 404 })
+  })
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  const initialRow = screen.getByText(item.question)
+
+  await act(() => vi.advanceTimersByTimeAsync(15_000))
+
+  expect(getItems).toHaveBeenCalledTimes(2)
+  expect(screen.getByText(item.question)).toBe(initialRow)
+  expect(screen.queryByRole('status')).toBeNull()
+  const newItem = 'type' in item
+    ? { ...item, id: '18:conflict', request_id: 18, type: 'conflict', question: 'Новый запрос' }
+    : { ...item, id: 18, status: 'conflict', question: 'Новый запрос' }
+  poll.resolve(Response.json([newItem, item]))
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  expect(screen.getByText(newItem.question)).toBeTruthy()
+
+  focusManager.setFocused(false)
+  focusManager.setFocused(true)
+  await act(() => vi.advanceTimersByTimeAsync(10))
+
+  expect(getItems).toHaveBeenCalledTimes(3)
+  expect(getSession).toHaveBeenCalledTimes(2)
+  expect(screen.getByText(item.question)).toBe(initialRow)
+  expect(screen.queryByRole('status')).toBeNull()
+  const nextItem = { ...newItem, question: 'Запрос после возврата фокуса' }
+  sessionOnFocus.resolve(Response.json(adminSession))
+  onFocus.resolve(Response.json([nextItem, item]))
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  expect(screen.getByText(nextItem.question)).toBeTruthy()
 })

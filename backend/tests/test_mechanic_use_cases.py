@@ -1,6 +1,8 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator, Sequence
+import sqlite3
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,8 +11,9 @@ from pathlib import Path
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
+from mechanic.application import records
 from mechanic.application.agent import Agent, AgentEvent
 from mechanic.application.errors import DraftConflict
 from mechanic.application.ports import (
@@ -26,12 +29,14 @@ from mechanic.domain.models import (
     Evidence,
     Role,
     SignalQuality,
+    Ticket,
     TicketDraft,
     TicketRequest,
     TicketState,
     Urgency,
     User,
 )
+from mechanic.domain.rules.injection import SanitizedText
 from mechanic.domain.rules.ticket_policy import (
     TicketPolicyError,
     validate_ticket_request,
@@ -277,6 +282,183 @@ async def test_saved_draft_is_rechecked_before_sending(
         assert "отклонение F02 на двигателе ЯМЗ-236М2" in str(error.value)
     assert store.get_draft(draft.draft_id).state == TicketState.DRAFT
     assert not workshop.toir.requests
+
+
+@pytest.mark.asyncio
+async def test_legacy_inspection_draft_can_be_replaced_with_repair(
+    workshop: Workshop,
+) -> None:
+    service = workshop.service
+    await service.get_diagnosis(_VEHICLE, _SESSION)
+    store = SQLiteMechanicStore(workshop.database)
+    original = store.get_draft(await _draft_id(service))
+    old = store.save_draft(
+        TicketDraft(
+            draft_id="m8-inspection",
+            payload=original.payload.model_copy(
+                update={"operations": ("Проверить давление масла",)}
+            ),
+        ),
+        login=_USER.login,
+        inspection_confirmed=False,
+        cited_evidence=original.cited_evidence,
+    )
+    with pytest.raises(TicketPolicyError, match="Заявка — на ремонтные работы"):
+        await service.confirm_ticket(old.draft_id, old.revision, user=_USER)
+    snapshot = service.session_state(_VEHICLE, _SESSION)
+    assert snapshot.draft is None and snapshot.ticket_allowed
+    assert snapshot.obsolete_draft_id == old.draft_id
+    replacement = await _draft_id(service)
+    assert service.session_state(_VEHICLE, _SESSION).draft is not None
+    assert service.session_state(_VEHICLE, _SESSION).obsolete_draft_id is None
+    assert (await service.confirm_ticket(replacement, 1, user=_USER)).state == "created"
+    assert len(workshop.toir.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("external_id", "expected"),
+    [("  tkt-0123  ", "TKT-0123"), ("TKT-12345", "TKT-12345"), ("Заявка 123", None)],
+)
+def test_toir_ticket_id_uses_registered_number_format(
+    external_id: str, expected: str | None
+) -> None:
+    if expected is None:
+        with pytest.raises(ValidationError):
+            Ticket(ticket_id=external_id, status="created")
+    else:
+        assert Ticket(ticket_id=external_id, status="created").ticket_id == expected
+
+
+@pytest.mark.asyncio
+async def test_ticket_history_checks_external_number_with_command_detector(
+    workshop: Workshop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    draft_id = await _draft_id(workshop.service)
+    await workshop.service.confirm_ticket(draft_id, 1, user=_USER)
+    seen = []
+
+    def detector(text: str) -> SanitizedText:
+        seen.append(text)
+        return SanitizedText(text, True)
+
+    monkeypatch.setattr(records, "sanitize_external_text", detector, raising=False)
+    store = SQLiteMechanicStore(workshop.database)
+    (entry,) = store.list_ticket_history(_VEHICLE)
+    assert seen == ["TKT-0001"]
+    assert entry.ticket_id is None
+
+
+@pytest.mark.asyncio
+async def test_ticket_history_preserves_legacy_registration_with_invalid_number(
+    workshop: Workshop,
+) -> None:
+    draft_id = await _draft_id(workshop.service)
+    await workshop.service.confirm_ticket(draft_id, 1, user=_USER)
+    with workshop.database.connect() as conn:
+        conn.execute(
+            "UPDATE tickets SET ticket_id = ? WHERE draft_id = ?", ("Заявка 123", draft_id)
+        )
+    (ticket,) = workshop.service.resume(_VEHICLE).tickets
+    assert ticket.state == "created" and ticket.ticket_id is None
+
+
+@pytest.mark.asyncio
+async def test_resume_reads_stale_sending_without_mutating_other_vehicle(
+    workshop: Workshop,
+) -> None:
+    service = workshop.service
+    draft_id = await _draft_id(service)
+    store = SQLiteMechanicStore(workshop.database)
+    draft = store.get_draft(draft_id)
+    assert store.start_sending(draft, login=_USER.login)
+    other_vehicle = "H142OX78"
+    with workshop.database.connect() as conn:
+        conn.execute(
+            "UPDATE ticket_drafts SET sending_at = ?, "
+            "payload = json_set(payload, '$.vehicle_id', ?) WHERE draft_id = ?",
+            ((datetime.now(UTC) - timedelta(minutes=5)).isoformat(), other_vehicle, draft_id),
+        )
+    assert not service.resume(_VEHICLE).open_drafts
+    (unresolved,) = service.resume(other_vehicle).pending_reconciliation
+    assert unresolved.draft_id == draft_id
+    with workshop.database.connect(read_only=True) as conn:
+        assert conn.execute(
+            "SELECT state FROM ticket_drafts WHERE draft_id = ?", (draft_id,)
+        ).fetchone() == ("sending",)
+        assert conn.execute(
+            "SELECT count(*) FROM audit_log WHERE event = 'ticket_unknown'"
+        ).fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    ("read", "table", "index", "constraints"),
+    [
+        ("list_ticket_history", "ticket_drafts", "ticket_drafts_vehicle", ("<expr>=?",)),
+        ("list_recent_exchanges", "chat_messages", "chat_messages_content_vehicle", ("vehicle_id=?",)),
+        ("list_recent_exchanges", "audit_log", "audit_inspection", ("<expr>=? AND <expr>=?",)),
+    ],
+)
+def test_resume_selects_only_indexed_rows(
+    tmp_path: Path, read: str, table: str, index: str, constraints: tuple[str, ...]
+) -> None:
+    queries: list[str] = []
+
+    class ObservedDatabase(Database):
+        @contextmanager
+        def connect(
+            self, *, read_only: bool = False, timeout: float = 5
+        ) -> Iterator[sqlite3.Connection]:
+            with super().connect(read_only=read_only, timeout=timeout) as conn:
+                conn.set_trace_callback(queries.append)
+                yield conn
+
+    database = ObservedDatabase(tmp_path / "resume.sqlite")
+    database.initialize()
+    store = SQLiteMechanicStore(database)
+    queries.clear()
+    if read == "list_ticket_history":
+        store.list_ticket_history(_VEHICLE)
+    else:
+        store.list_recent_exchanges(_VEHICLE, 3)
+    query = next(sql for sql in queries if table in sql and sql.lstrip().startswith(("WITH", "SELECT")))
+    with database.connect(read_only=True) as conn:
+        plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}")]
+    assert any(
+        f"INDEX {index}" in step and all(term in step for term in constraints)
+        for step in plan
+    ), plan
+
+
+def test_upgrade_marks_saved_handoff_turns_without_removing_chat_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = Database(tmp_path / "v10.sqlite")
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "_MIGRATIONS", database_module._MIGRATIONS[:10])
+        database.initialize()
+    question = "На чём остановились?"
+    with database.connect() as conn:
+        for source in (None, "vehicle_memory"):
+            audit_id = append_audit(
+                conn, "2026-11-27T08:00:00+00:00", _USER.login, "agent_turn",
+                {"answer_status": "answered", "vehicle_id": _VEHICLE, "question": question},
+            )
+            conn.executemany(
+                """INSERT INTO chat_messages (audit_id, vehicle_id, session_id, role, content)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [
+                    (audit_id, _VEHICLE, _SESSION, "user", json.dumps(question)),
+                    (audit_id, _VEHICLE, _SESSION, "assistant", json.dumps({
+                        "status": "answered", "source": source,
+                        "sections": {"answer": "Проверили фильтр."},
+                    })),
+                ],
+            )
+    database.initialize()
+    store = SQLiteMechanicStore(database)
+    (exchange,) = store.list_recent_exchanges(_VEHICLE, 1)
+    assert exchange.id == 1 and exchange.question == question
+    assert len(store.list_messages(_VEHICLE, _SESSION)) == 4
 
 
 @pytest.mark.asyncio
@@ -548,7 +730,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         SQLiteAuthStore(database).append(_USER.login, "login", {})
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (10,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (11,)
         tables = {
             name
             for (name,) in conn.execute(
@@ -566,6 +748,7 @@ def test_upgrade_from_auth_v2_preserves_audit(
         "fleet_prices",
         "question_quota",
         "agent_turn_traces",
+        "admin_signals",
         "admin_signal_resolutions",
     }
     (audit,) = SQLiteMechanicStore(database).list_audit(limit=1)

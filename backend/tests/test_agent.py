@@ -1666,6 +1666,9 @@ async def test_relevance_threshold_uses_raw_scores_only(
     [
         None,
         "Обратитесь в авторизованный сервис.",
+        "Обращайтесь к специалисту смены.",
+        "Передайте вопрос главному механику.",
+        "Разборку агрегатов производить только в специализированной мастерской.",
         "В руководстве по двигателю ЯМЗ-236М2 такой информации нет: этот щуп не описан.",
         "В руководствах нет ни описания щупа, ни порядка его настройки.",
     ],
@@ -1866,6 +1869,70 @@ async def test_draft_requires_prescriptions_for_both_works(
     references = payload["references"]
     assert isinstance(references, list)
     assert [ref["pdf_page"] for ref in references if isinstance(ref, dict)] == [20, 21]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prescription", "operation", "accepted"),
+    [
+        ("Замените масляный фильтр при повреждении корпуса.",
+         "Заменить масляный фильтр при повреждении корпуса.", True),
+        ("Замените масляный фильтр при повреждении корпуса.",
+         "Заменить масляный фильтр.", False),
+        ("Если повреждён корпус, замените масляный фильтр.",
+         "Заменить масляный фильтр, если повреждён корпус.", True),
+        ("Если повреждён корпус, замените масляный фильтр.",
+         "Заменить масляный фильтр.", False),
+        ("Замените масляный фильтр при повреждении корпуса или уплотнения.",
+         "Заменить масляный фильтр при повреждении.", False),
+    ],
+    ids=["suffix-kept", "suffix-omitted", "prefix-kept", "prefix-omitted", "incomplete"],
+)
+async def test_m9_draft_preserves_repair_condition(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, prescription: str,
+    operation: str, accepted: bool,
+) -> None:
+    source = pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")[0].model_copy(
+        update={"chunk_id": "conditional-repair", "text": prescription}
+    )
+    llm = ScriptedLLM(
+        _call("get_diagnosis", session_id="S-0043"),
+        _call("search_manual", query="масляный фильтр"),
+        _call("draft_ticket", conclusion="Неисправность в системе смазки.",
+              operations=[operation], evidence_ids=[source.chunk_id]),
+        _diagnostic_final(),
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch(source)), "Подготовь заявку."
+    )
+    payloads = [event.data["payload"] for event in events if event.event == "ticket_draft"]
+    assert any(
+        isinstance(payload, dict) and payload["operations"] == [operation]
+        for payload in payloads
+    ) is accepted
+    if not accepted:
+        assert any("сохраните его условия" in item for item in llm.tool_messages())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["Специалист смены", "Главный механик"])
+async def test_m9_grounded_role_mention_is_not_a_referral(
+    repo: JsonVehicleRepo, pages: IndexedManualPages, role: str,
+) -> None:
+    instruction = f"{role} измеряет зазор щупом."
+    source = pages.read_page("yamz236_re", 19, "ЯМЗ-236М2")[0].model_copy(
+        update={"text": instruction}
+    )
+    llm = ScriptedLLM(
+        _call("search_manual", query="измерение зазора щупом"),
+        _direct_final(instruction, source.chunk_id),
+    )
+    events = await _run(
+        _make_agent(repo, pages, llm, search=FixtureSearch(source)), "Чем измеряют зазор?"
+    )
+    answer = _data(events, "answer")
+    assert answer["sections"] == {"answer": instruction}
+    assert answer["status"] == "answered"
 
 
 @pytest.mark.asyncio
