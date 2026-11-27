@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := dev
-.PHONY: mocks mocks-stop mocks-test backend frontend dev up down logs searxng lint test check-llm manuals index-pages index-chunks index-embeddings index prices search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
+.PHONY: mocks mocks-stop mocks-test check-mock-materials backend frontend dev up down logs searxng lint test check-llm materials manuals index-pages index-chunks index-embeddings index prices search eval-retrieval eval-agent eval-heldout-retrieval eval-heldout-agent
 
 UV_RUN = uv run --no-env-file
 BACKEND_RUN = $(UV_RUN) --locked
@@ -19,7 +19,12 @@ for service in ml:8001 toir:8002; do \
 	if ! mock_is_running; then pid=; fi;
 endef
 
-mocks:
+check-mock-materials:
+	@test -f mocks/data/vehicles.json && test -f mocks/data/fault_types.json \
+		&& test -f mocks/mock_ml/app.py && test -f mocks/mock_toir/app.py \
+		|| { echo 'Загрузите материалы: make materials' >&2; exit 1; }
+
+mocks: check-mock-materials
 	@mkdir -p var
 	@set -e; started=; \
 	trap 'for started_pid in $$started; do kill "$$started_pid" 2>/dev/null || :; done' EXIT; \
@@ -63,7 +68,8 @@ mocks-stop:
 		rm -f "$$pid_file" || result=1; \
 	done; exit "$$result"
 
-mocks-test:
+mocks-test: check-mock-materials
+	@test -f mocks/tests/test_mocks.py || { echo 'Загрузите материалы: make materials' >&2; exit 1; }
 	cd mocks && PYTHONDONTWRITEBYTECODE=1 $(MOCK_RUN) python -m pytest -q -p no:cacheprovider
 
 backend:
@@ -100,8 +106,11 @@ test:
 check-llm:
 	cd backend && $(BACKEND_RUN) python ../scripts/check_llm.py
 
-manuals:
+materials:
 	cd backend && $(BACKEND_RUN) python ../scripts/fetch_manuals.py
+
+manuals:
+	cd backend && $(BACKEND_RUN) python ../scripts/fetch_manuals.py --only manuals
 
 index-pages: manuals
 	cd backend && $(BACKEND_RUN) python ../scripts/build_index.py pages

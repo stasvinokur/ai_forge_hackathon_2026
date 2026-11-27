@@ -7,8 +7,19 @@
 .env~
 !.env.example
 
-# Исходные материалы вне git (лимит GitHub 100 МБ; PDF подтягивает make manuals)
+# Материалы организаторов загружает make materials.
 docs/007_хакатон_ИИ.zip
+/docs/007_хакатон_ИИ/
+/docs/task.md
+/mocks/.env.example
+/mocks/data/*.json
+/mocks/mock_ml/
+/mocks/mock_toir/
+/mocks/openapi_ml.json
+/mocks/openapi_toir.json
+/mocks/requirements.txt
+/mocks/tests/
+/mocks/tools/
 *.pdf
 !/Цифровой механик — презентация.pdf
 data/manuals/

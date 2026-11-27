@@ -6,6 +6,9 @@ x-mock: &mock
   environment:
     PYTHONDONTWRITEBYTECODE: "1"
   init: true
+  depends_on:
+    materials-init:
+      condition: service_completed_successfully
 
 x-healthcheck: &healthcheck
   interval: 5s
@@ -70,6 +73,8 @@ services:
       - "${MANUALS_SOURCE_DIR:-./data/manuals}:/app/data/manuals:ro"
       - "var:/app/var"
     depends_on:
+      materials-init:
+        condition: service_completed_successfully
       var-init:
         condition: service_completed_successfully
       mock-ml:
@@ -90,17 +95,22 @@ services:
     volumes:
       - "var:/app/var"
 
-  manuals:
+  materials-init: &materials-init
     build: *backend-build
-    profiles: [manuals]
+    user: "${MATERIALS_UID:-0}:${MATERIALS_GID:-0}"
     command: [python, /app/scripts/fetch_manuals.py]
+    environment:
+      TASK_MATERIALS_URL: ${TASK_MATERIALS_URL:-}
     volumes:
       - *config-bind
-      - type: bind
-        source: ${MANUALS_SOURCE_DIR:-./data/manuals}
-        target: /app/data/manuals
-        bind:
-          create_host_path: false
+      - "./docs:/app/docs:ro"
+      - "./mocks:/app/mocks"
+      - "${MANUALS_SOURCE_DIR:-./data/manuals}:/app/data/manuals"
+
+  manuals:
+    <<: *materials-init
+    profiles: [manuals]
+    command: [python, /app/scripts/fetch_manuals.py, --only, manuals]
 
   mock-ml:
     <<: *mock
