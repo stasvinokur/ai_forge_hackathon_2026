@@ -243,6 +243,7 @@ class Answer(BaseModel):
     refusal_reason: str | None
     status: AnswerStatus | None
     nearest: tuple[NearestFragment, ...] = Field(max_length=3)
+    source: Literal["vehicle_memory"] | None = None
     norms_conflict: tuple[NormConflictRow, ...] | None = None
     manufacturer_contact: ManufacturerContactCitation | None = None
     parts_offers: tuple[PartsOffers, ...] | None = None

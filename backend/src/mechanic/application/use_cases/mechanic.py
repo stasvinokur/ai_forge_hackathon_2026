@@ -36,6 +36,11 @@ from mechanic.application.records import (
 )
 from mechanic.application.use_cases.delay_costs import DelayCostService, FleetDelayCost
 from mechanic.application.vehicle_checks import resolve_check
+from mechanic.application.vehicle_memory import (
+    RESUME_EXCHANGES,
+    VehicleResume,
+    vehicle_resume,
+)
 from mechanic.domain.models import (
     AnomalyCode,
     DiagnosisStatus,
@@ -628,6 +633,10 @@ class MechanicService:
             grey_zone_score=self._thresholds.grey_zone_score,
             observation=_observe_checks(checks),
         )
+
+    def resume(self, vehicle_id: str) -> VehicleResume:
+        vehicle = self._vehicles.get_vehicle(vehicle_id)
+        return vehicle_resume(self._store, vehicle, RESUME_EXCHANGES)
 
     def chat_messages(
         self, vehicle_id: str, session_id: str | None

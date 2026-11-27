@@ -16,6 +16,7 @@ from mechanic.application.use_cases.mechanic import (
     TicketDraftView,
 )
 from mechanic.application.use_cases.question_quota import DailyQuestionQuota
+from mechanic.application.vehicle_memory import VehicleResume
 from mechanic.domain.models import NonEmptyText, Role, User
 from mechanic.domain.rules.triage import TriageStatus
 from mechanic.presentation.api.auth import AuthErrorResponse, require_role
@@ -109,6 +110,15 @@ def vehicle_detail(vehicle_id: str, service: Service) -> VehicleDetail:
 )
 def vehicle_history(vehicle_id: str, service: Service) -> VehicleHistoryResponse:
     return VehicleHistoryResponse.from_history(service.vehicle_history(vehicle_id))
+
+
+@router.get(
+    "/vehicles/{vehicle_id}/resume",
+    summary="На чём остановились по машине",
+    responses=_not_found,
+)
+def vehicle_resume(vehicle_id: str, service: Service) -> VehicleResume:
+    return service.resume(vehicle_id)
 
 
 @router.get(

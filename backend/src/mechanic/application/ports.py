@@ -15,6 +15,7 @@ from mechanic.application.records import (
     CheckContext,
     PartsOffer,
     StoredDraft,
+    StoredExchange,
     StoredMessage,
     StoredTicket,
     TicketHistoryEntry,
@@ -169,6 +170,12 @@ class MechanicStore(Protocol):
     def list_messages(
         self, vehicle_id: str, session_id: str | None
     ) -> tuple[StoredMessage, ...]: ...
+
+    def list_recent_exchanges(
+        self, vehicle_id: str, limit: int
+    ) -> tuple[StoredExchange, ...]:
+        """Возвращает ходы по машине от новых к старым, из всех проверок."""
+        ...
 
     def has_confirmed_inspection(self, vehicle_id: str, session_id: str) -> bool: ...
 

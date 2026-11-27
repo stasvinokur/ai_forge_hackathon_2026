@@ -29,6 +29,10 @@ from mechanic.application.use_cases.delay_costs import DelayCostService
 from mechanic.application.use_cases.market_offers import MarketOffersService
 from mechanic.application.use_cases.mechanic import MechanicService
 from mechanic.application.use_cases.question_quota import DailyQuestionQuota
+from mechanic.application.vehicle_memory import (
+    DEFAULT_MEMORY_EXCHANGES,
+    DEFAULT_MEMORY_MAX_CHARS,
+)
 from mechanic.domain.models import Role, User
 from mechanic.domain.parts import PartsKits
 from mechanic.domain.rules.applicability import ApplicabilityMatrix
@@ -134,6 +138,8 @@ def _assemble_agent(
     *,
     parts_search: PartsSearchPort | None = None,
     store: MechanicStore | None = None,
+    memory_exchanges: int = DEFAULT_MEMORY_EXCHANGES,
+    memory_max_chars: int = DEFAULT_MEMORY_MAX_CHARS,
 ) -> Agent:
     return Agent(
         vehicles=vehicles,
@@ -153,6 +159,8 @@ def _assemble_agent(
         refusal_policy=refusal_policy,
         parts_search=parts_search,
         store=store,
+        memory_exchanges=memory_exchanges,
+        memory_max_chars=memory_max_chars,
     )
 
 
@@ -356,6 +364,8 @@ def build_app(
                     parts_kits,
                     parts_search=parts_search,
                     store=mechanic_store,
+                    memory_exchanges=config.agent_memory_exchanges,
+                    memory_max_chars=config.agent_memory_max_chars,
                 ),
                 toir=ToirHttpClient(toir_client),
                 store=mechanic_store,

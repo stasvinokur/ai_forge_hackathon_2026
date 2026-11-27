@@ -15,6 +15,7 @@ from mechanic.domain.models import (
     Urgency,
     Verdict,
 )
+from mechanic.domain.rules.answer_status import AnswerStatus
 
 
 def answer_text(sections: Mapping[str, JsonValue]) -> str:
@@ -77,6 +78,18 @@ class StoredMessage(BaseModel, frozen=True):
     text: str
     answer: dict[str, JsonValue] | None = None
     created_at: AwareDatetime
+
+
+class StoredExchange(BaseModel, frozen=True):
+    id: int
+    created_at: AwareDatetime
+    login: str
+    session_id: str | None
+    question: str
+    status: AnswerStatus | Literal["error"]
+    sections: dict[str, JsonValue]
+    draft_id: str | None
+    inspection_confirmed: bool
 
 
 class PartsOffer(BaseModel, frozen=True):

@@ -15,6 +15,7 @@ from mechanic.application.records import (
     AuditEntry,
     CheckContext,
     StoredDraft,
+    StoredExchange,
     StoredMessage,
     StoredTicket,
     TicketHistoryEntry,
@@ -208,6 +209,43 @@ class SQLiteMechanicStore:
                 conn.execute(_INSPECTION_SQL, (vehicle_id, session_id)).fetchone()
                 is not None
             )
+
+    def list_recent_exchanges(
+        self, vehicle_id: str, limit: int
+    ) -> tuple[StoredExchange, ...]:
+        with self._database.connect() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                WITH recent AS (
+                    SELECT id, audit_id, vehicle_id, session_id, content
+                    FROM chat_messages
+                    WHERE vehicle_id = ? AND role = 'user'
+                    ORDER BY id DESC LIMIT ?
+                )
+                SELECT q.id, a.ts AS created_at, a.login, q.session_id,
+                    json_extract(q.content, '$') AS question,
+                    COALESCE(a.details ->> '$.answer_status', reply.content ->> '$.status',
+                        CASE WHEN reply.id IS NULL THEN 'error' ELSE 'partial' END) AS status,
+                    COALESCE(reply.content -> '$.sections', '{}') AS sections,
+                    a.details ->> '$.draft_id' AS draft_id,
+                    EXISTS (
+                        SELECT 1 FROM audit_log AS i WHERE i.event = 'inspection_confirmed'
+                        AND i.details ->> '$.vehicle_id' = q.vehicle_id
+                        AND i.details ->> '$.session_id' = q.session_id
+                    ) AS inspection_confirmed
+                FROM recent AS q
+                JOIN audit_log AS a ON a.id = q.audit_id
+                LEFT JOIN chat_messages AS reply
+                    ON reply.audit_id = q.audit_id AND reply.role = 'assistant'
+                ORDER BY q.id DESC
+                """,
+                (vehicle_id, limit),
+            ).fetchall()
+        return tuple(
+            StoredExchange.model_validate({**row, "sections": json.loads(row["sections"])})
+            for row in rows
+        )
 
     def record_inspection(self, login: str, diagnosis: Diagnosis) -> None:
         with self._database.connect() as conn:

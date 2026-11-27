@@ -7,6 +7,11 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from mechanic.application.vehicle_memory import (
+    DEFAULT_MEMORY_EXCHANGES,
+    DEFAULT_MEMORY_MAX_CHARS,
+)
+
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -33,6 +38,8 @@ class Settings(BaseSettings):
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] = "none"
     llm_pricing_path: Path = Path("config/pricing.yaml")
     ollama_api_key: SecretStr | None = None
+    agent_memory_exchanges: int = Field(default=DEFAULT_MEMORY_EXCHANGES, ge=1, le=50)
+    agent_memory_max_chars: int = Field(default=DEFAULT_MEMORY_MAX_CHARS, ge=800, le=20000)
 
     embed_base_url: str = "http://localhost:11434"
     embed_model: str = "bge-m3"
