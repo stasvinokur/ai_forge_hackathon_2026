@@ -64,14 +64,29 @@ export function createBrowserSpeechInput(browser: SpeechWindow = window): Speech
             recognition.interimResults = true
 
             let finalText = ''
+            let lastText = ''
+            let finished = false
+            const finish = (error?: SpeechInputError) => {
+              if (finished) return
+              finished = true
+              if (error) onError(error)
+              else onEnd(finalText || lastText)
+            }
+
             recognition.onresult = ({ results }) => {
+              if (finished) return
               const segments = Array.from(results)
               finalText = segments.filter(({ isFinal }) => isFinal)
                 .map((result) => result[0].transcript.trim()).filter(Boolean).join(' ')
-              onTranscript(segments.map((result) => result[0].transcript.trim()).filter(Boolean).join(' '))
+              const text = segments.map((result) => result[0].transcript.trim()).filter(Boolean).join(' ')
+              if (text) lastText = text
+              onTranscript(text)
             }
-            recognition.onerror = ({ error }) => onError(recognitionError(error))
-            recognition.onend = () => onEnd(finalText)
+            recognition.onerror = ({ error }) => {
+              if ((error === 'no-speech' || error === 'aborted') && lastText) finish()
+              else finish(recognitionError(error))
+            }
+            recognition.onend = () => finish()
             recognition.start()
           } catch (error) {
             onError(recognitionError(error instanceof Error ? error.name : ''))

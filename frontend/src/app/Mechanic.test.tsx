@@ -7,6 +7,7 @@ import type { SessionState } from '../domain/diagnosis'
 import type { TicketConfirmation, TicketDraft, TicketSummary } from '../domain/ticket'
 import type { VehicleCheck, VehicleDetail, VehicleListItem } from '../domain/vehicle'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
+import { createBrowserSpeechInput } from '../infrastructure/speech/browserSpeechInput'
 import { App } from './App'
 import { marketOffersFixture, pricedOffer } from './costsFixtures'
 import { fleetFixture, priorityVehicle } from './fleetFixtures'
@@ -338,15 +339,19 @@ function enableSpeech(name: 'SpeechRecognition' | 'webkitSpeechRecognition' = 'w
   vi.stubGlobal(name, FakeSpeechRecognition)
 }
 
+function activeRecognition() {
+  const recognition = FakeSpeechRecognition.instance
+  if (!recognition) throw new Error('Запись не началась.')
+  return recognition
+}
+
 async function startVoiceInput() {
   const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Голосовой ввод' })
   await waitFor(() => expect(button.disabled).toBe(false))
   fireEvent.click(button)
   const proceed = screen.queryByRole('button', { name: 'Начать запись' })
   if (proceed) fireEvent.click(proceed)
-  const recognition = FakeSpeechRecognition.instance
-  if (!recognition) throw new Error('Запись не началась.')
-  return recognition
+  return activeRecognition()
 }
 
 afterEach(() => {
@@ -355,6 +360,28 @@ afterEach(() => {
   FakeSpeechRecognition.instance = undefined
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+test.each([undefined, 'no-speech', 'aborted'])('адаптер завершает запись с промежуточным текстом (%s)', (error) => {
+  enableSpeech()
+  const onTranscript = vi.fn()
+  const onEnd = vi.fn()
+  const onError = vi.fn()
+  createBrowserSpeechInput().createSession({ onTranscript, onEnd, onError }).start()
+  const recognition = activeRecognition()
+
+  recognition.result('Как', false)
+  recognition.onresult?.({ results: [
+    { 0: { transcript: ' Как ' }, isFinal: false },
+    { 0: { transcript: 'проверить масло? ' }, isFinal: false },
+  ] })
+  expect(onTranscript).toHaveBeenLastCalledWith('Как проверить масло?')
+
+  if (error) recognition.onerror?.({ error })
+  recognition.onend?.()
+
+  expect(onError).not.toHaveBeenCalled()
+  expect(onEnd).toHaveBeenCalledExactlyOnceWith('Как проверить масло?')
 })
 
 test('первое нажатие объясняет распознавание браузером и автоотправку до включения микрофона', async () => {
@@ -460,6 +487,45 @@ test('останавливает запись и оставляет распоз
   expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Вопрос агенту' }).value).toBe(message)
 })
 
+test.each([undefined, 'no-speech', 'aborted'])('автоотправляет промежуточный текст после остановки записи (%s)', async (error) => {
+  enableSpeech()
+  const api = openPage()
+  const recognition = await startVoiceInput()
+  vi.useFakeTimers()
+  const message = 'Как проверить давление масла?'
+  act(() => recognition.result(message, false))
+  fireEvent.click(screen.getByRole('button', { name: 'Остановить' }))
+  act(() => {
+    if (error) recognition.onerror?.({ error })
+    recognition.onend?.()
+  })
+
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Вопрос агенту' }).value).toBe(message)
+  expect(screen.getByText('Автоотправка через 1,5 с.')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await act(async () => { vi.advanceTimersByTime(1499) })
+  expect(api.chat).not.toHaveBeenCalled()
+  await act(async () => { vi.advanceTimersByTime(1) })
+  expect(api.chat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message }), expect.any(AbortSignal))
+})
+
+test.each([undefined, 'no-speech'])('показывает ошибку распознавания при пустом результате (%s)', async (error) => {
+  enableSpeech()
+  const api = openPage()
+  const recognition = await startVoiceInput()
+  vi.useFakeTimers()
+  act(() => {
+    recognition.result('  ', false)
+    if (error) recognition.onerror?.({ error })
+    recognition.onend?.()
+  })
+
+  expect(screen.getByRole('alert').textContent).toBe('Не удалось распознать речь. Попробуйте ещё раз.')
+  expect(screen.queryByText('Автоотправка через 1,5 с.')).toBeNull()
+  await act(async () => { vi.advanceTimersByTime(1500) })
+  expect(api.chat).not.toHaveBeenCalled()
+})
+
 test('добавляет распознанную речь к черновику и отменяет автоотправку при редактировании', async () => {
   enableSpeech()
   const api = openPage()
@@ -493,17 +559,21 @@ test('скрывает кнопку и оставляет подсказку, е
   expect(api.chat).toHaveBeenCalledOnce()
 })
 
-test('объясняет отказ в доступе к микрофону и не отправляет промежуточный текст', async () => {
+test.each([
+  ['not-allowed', 'Нет доступа к микрофону. Разрешите доступ в настройках браузера.'],
+  ['audio-capture', 'Микрофон недоступен. Проверьте, что он подключён.'],
+  ['network', 'Не удалось включить распознавание речи. Попробуйте ещё раз или введите вопрос вручную.'],
+])('показывает ошибку %s и не отправляет промежуточный текст', async (error, message) => {
   enableSpeech()
   const api = openPage()
   const recognition = await startVoiceInput()
   vi.useFakeTimers()
   act(() => {
     recognition.result('Где', false)
-    recognition.onerror?.({ error: 'not-allowed' })
+    recognition.onerror?.({ error })
     recognition.onend?.()
   })
-  expect(screen.getByRole('alert').textContent).toContain('Нет доступа к микрофону')
+  expect(screen.getByRole('alert').textContent).toBe(message)
   expect(screen.getByRole('button', { name: 'Голосовой ввод' })).toBeTruthy()
   await act(async () => { vi.advanceTimersByTime(1500) })
   expect(api.chat).not.toHaveBeenCalled()
