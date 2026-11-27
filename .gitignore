@@ -21,7 +21,7 @@ docs/007_хакатон_ИИ.zip
 /mocks/tests/
 /mocks/tools/
 *.pdf
-!/Цифровой механик — презентация.pdf
+!/digital-mechanic-presentation.pdf
 data/manuals/
 docs/audio/
 docs/*.mp4
