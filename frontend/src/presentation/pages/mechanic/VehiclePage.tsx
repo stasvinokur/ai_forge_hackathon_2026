@@ -6,7 +6,7 @@ import type { MechanicApi } from '../../../application/ports'
 import { ApiError } from '../../../application/ports'
 import type { SpeechInput } from '../../../application/speechInput'
 import { useVehicleTickets } from '../../../application/tickets'
-import { useVehicle, useVehicleHistory } from '../../../application/vehicles'
+import { useVehicle, useVehicleHistory, useVehicleResume } from '../../../application/vehicles'
 import { mechanicVehicleStatus } from '../../../domain/mechanicVehicle'
 import { checkStatusLabel } from '../../../domain/vehicle'
 import type { VehicleDetail } from '../../../domain/vehicle'
@@ -16,6 +16,7 @@ import { Panel } from '../../components/Panel'
 import { Plate } from '../../components/Plate'
 import { StatusPill } from '../../components/StatusPill'
 import { SessionDiagnosis } from './SessionDiagnosis'
+import { VehicleResumePanel } from './VehicleResumePanel'
 import { vehicleStatusView } from './vehicleStatus'
 
 const VehicleHistoryTab = lazy(() => import('./VehicleHistoryTab'))
@@ -34,6 +35,7 @@ function SelectedVehicle({ api, vehicle, speechInput }: { api: MechanicApi; vehi
   const selected = vehicle.sessions.find(({ session_id }) => session_id === selectedId) ?? vehicle.sessions[0]
   const tickets = useVehicleTickets(api, vehicle.vehicle_id, selected?.session_id)
   const history = useVehicleHistory(api, vehicle.vehicle_id, tab === 'history')
+  const resume = useVehicleResume(api, vehicle.vehicle_id, tab === 'diagnosis')
   const { label, tone } = vehicleStatusView[mechanicVehicleStatus(vehicle)]
 
   function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
@@ -112,6 +114,7 @@ function SelectedVehicle({ api, vehicle, speechInput }: { api: MechanicApi; vehi
         id="vehicle-panel-diagnosis" role="tabpanel" aria-labelledby="vehicle-tab-diagnosis"
         hidden={tab !== 'diagnosis'} tabIndex={selected ? undefined : 0} className="min-w-0 space-y-4"
       >
+        <VehicleResumePanel resume={resume.data} />
         {selected ? (
           <SessionDiagnosis
             key={selected.session_id}

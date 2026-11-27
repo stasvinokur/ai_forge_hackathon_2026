@@ -10,7 +10,7 @@ import type { AuditRecord, FleetOverview } from '../domain/fleet'
 import type { MarketOffers } from '../domain/partOffers'
 import type { HighlightStatus } from '../domain/pdfPage'
 import type { TicketConfirmation, TicketDraft, TicketSummary, Urgency } from '../domain/ticket'
-import type { VehicleDetail, VehicleHistory, VehicleListItem } from '../domain/vehicle'
+import type { VehicleDetail, VehicleHistory, VehicleListItem, VehicleResume } from '../domain/vehicle'
 
 export interface LoginCredentials {
   login: string
@@ -72,6 +72,7 @@ export interface MechanicApi extends AdminApi {
   getVehicle(vehicleId: string, signal?: AbortSignal): Promise<VehicleDetail>
   getSessionState(selection: InspectionRequest, signal?: AbortSignal): Promise<SessionState>
   getVehicleHistory(vehicleId: string, signal?: AbortSignal): Promise<VehicleHistory>
+  getVehicleResume(vehicleId: string, signal?: AbortSignal): Promise<VehicleResume>
   getFleet(signal?: AbortSignal): Promise<FleetOverview>
   getCosts(signal?: AbortSignal): Promise<CostsOverview>
   setFleetPrice(designation: string, price: FleetPriceInput): Promise<void>

@@ -113,6 +113,12 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
     async getVehicleHistory(vehicleId, signal) {
       return (await request(`/api/vehicles/${encodeURIComponent(vehicleId)}/history`, { signal })).json()
     },
+    async getVehicleResume(vehicleId, signal) {
+      const resume: components['schemas']['VehicleResume'] = await (await request(
+        `/api/vehicles/${encodeURIComponent(vehicleId)}/resume`, { signal, cache: 'no-store' },
+      )).json()
+      return resume
+    },
     async getFleet(signal) {
       const fleet: components['schemas']['FleetResponse'] = await (await request('/api/fleet', { signal })).json()
       return fleet

@@ -1,4 +1,5 @@
-import type { TicketSummary } from './ticket'
+import type { AnswerStatus } from './answerStatus'
+import type { TicketState, TicketSummary } from './ticket'
 
 export type CheckStatus = 'normal' | 'anomaly' | 'check_failed'
 export type SignalQuality = 'good' | 'warning' | 'bad'
@@ -56,6 +57,36 @@ export interface VehicleHistory {
   checks: VehicleCheck[]
   tickets: TicketSummary[]
   trend: VehicleTrend
+}
+
+export interface ResumeExchange {
+  id: number
+  created_at: string
+  login: string
+  session_id: string | null
+  anomaly_type: string | null
+  anomaly_title: string | null
+  question: string
+  status: AnswerStatus | 'error'
+  summary: string
+  draft_id: string | null
+  ticket_id: string | null
+  inspection_confirmed: boolean
+}
+
+export interface ResumeTicket {
+  draft_id: string
+  ticket_id: string | null
+  session_id: string
+  anomaly_type: string
+  state: TicketState
+  created_at: string
+}
+
+export interface VehicleResume {
+  exchanges: ResumeExchange[]
+  open_drafts: ResumeTicket[]
+  tickets: ResumeTicket[]
 }
 
 export const triagePresentation: Record<Triage, { label: string; dot: string }> = {

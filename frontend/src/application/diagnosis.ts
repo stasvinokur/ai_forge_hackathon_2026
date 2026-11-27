@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, ChatTurn } from '../domain/chat'
 import { canConfirmInspection } from '../domain/diagnosis'
@@ -36,6 +37,7 @@ type ChatAction = 'diagnosis' | 'question' | 'draft'
 type Action = ChatAction | 'inspection' | 'state'
 
 export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: string, receiveDraft: (draft: TicketDraft, fromSnapshot?: boolean) => void) {
+  const queryClient = useQueryClient()
   const [state, setState] = useState<Omit<SessionState, 'draft'>>()
   const [stateError, setStateError] = useState<string>()
   const [history, setHistory] = useState<{ messages: ChatMessage[]; error?: string }>()
@@ -171,6 +173,7 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
               break
             case 'done':
               updateTurn(finishTool)
+              void queryClient.invalidateQueries({ queryKey: ['vehicle-resume', vehicleId] })
               return
           }
         }
@@ -200,6 +203,7 @@ export function useDiagnosis(api: MechanicApi, vehicleId: string, sessionId: str
         try {
           const result = await api.confirmInspection(selection, signal)
           if (result.inspection_confirmed !== true) throw new Error('Сервер не подтвердил осмотр.')
+          void queryClient.invalidateQueries({ queryKey: ['vehicle-resume', vehicleId] })
         } finally {
           if (!signal.aborted) await readState(signal)
         }

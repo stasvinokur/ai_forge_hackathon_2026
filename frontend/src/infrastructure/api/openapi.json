@@ -435,6 +435,80 @@
         }
       }
     },
+    "/api/vehicles/{vehicle_id}/resume": {
+      "get": {
+        "summary": "На чём остановились по машине",
+        "operationId": "vehicle_resume_api_vehicles__vehicle_id__resume_get",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vehicle_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Vehicle Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleResume"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Требуется согласие или доступ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Некорректные данные запроса",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Не найдено",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/vehicles/{vehicle_id}/sessions/{session_id}/state": {
       "get": {
         "summary": "Снимок состояния проверки",
@@ -2587,6 +2661,18 @@
             "type": "array",
             "maxItems": 3,
             "title": "Nearest"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "vehicle_memory"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           },
           "norms_conflict": {
             "anyOf": [
@@ -5033,6 +5119,118 @@
         "type": "object",
         "title": "ResolveSignal"
       },
+      "ResumeExchange": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "login": {
+            "type": "string",
+            "title": "Login"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "anomaly_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anomaly Type"
+          },
+          "anomaly_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anomaly Title"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnswerStatus"
+              },
+              {
+                "type": "string",
+                "const": "error"
+              }
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Id"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Id"
+          },
+          "inspection_confirmed": {
+            "type": "boolean",
+            "title": "Inspection Confirmed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "login",
+          "session_id",
+          "anomaly_type",
+          "anomaly_title",
+          "question",
+          "status",
+          "summary",
+          "draft_id",
+          "ticket_id",
+          "inspection_confirmed"
+        ],
+        "title": "ResumeExchange"
+      },
       "Role": {
         "type": "string",
         "enum": [
@@ -5517,6 +5715,51 @@
           "parts_ui"
         ],
         "title": "TicketDraftView"
+      },
+      "TicketHistoryEntry": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Id"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "anomaly_type": {
+            "type": "string",
+            "title": "Anomaly Type"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TicketState"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft_id",
+          "ticket_id",
+          "session_id",
+          "anomaly_type",
+          "state",
+          "created_at"
+        ],
+        "title": "TicketHistoryEntry"
       },
       "TicketPartView": {
         "properties": {
@@ -6429,6 +6672,38 @@
           "needs_toir_check"
         ],
         "title": "VehicleListItem"
+      },
+      "VehicleResume": {
+        "properties": {
+          "exchanges": {
+            "items": {
+              "$ref": "#/components/schemas/ResumeExchange"
+            },
+            "type": "array",
+            "title": "Exchanges"
+          },
+          "open_drafts": {
+            "items": {
+              "$ref": "#/components/schemas/TicketHistoryEntry"
+            },
+            "type": "array",
+            "title": "Open Drafts"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/TicketHistoryEntry"
+            },
+            "type": "array",
+            "title": "Tickets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "exchanges",
+          "open_drafts",
+          "tickets"
+        ],
+        "title": "VehicleResume"
       },
       "VehicleSummary": {
         "properties": {

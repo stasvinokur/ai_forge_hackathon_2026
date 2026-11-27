@@ -175,6 +175,7 @@ export function useVehicleTickets(api: MechanicApi, vehicleId: string, sessionId
         }
       } finally {
         void queryClient.invalidateQueries({ queryKey: ['tickets', user?.login, vehicleId] })
+        void queryClient.invalidateQueries({ queryKey: ['vehicle-resume', vehicleId] })
         void queryClient.invalidateQueries({ queryKey: ['vehicles', user?.login], exact: true })
         void queryClient.invalidateQueries({ queryKey: ['fleet', user?.login] })
         void queryClient.invalidateQueries({ queryKey: ['costs', user?.login] })

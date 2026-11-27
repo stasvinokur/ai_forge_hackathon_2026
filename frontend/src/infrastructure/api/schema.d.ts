@@ -160,6 +160,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vehicles/{vehicle_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** На чём остановились по машине */
+        get: operations["vehicle_resume_api_vehicles__vehicle_id__resume_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vehicles/{vehicle_id}/sessions/{session_id}/state": {
         parameters: {
             query?: never;
@@ -581,6 +598,8 @@ export interface components {
             status: components["schemas"]["AnswerStatus"] | null;
             /** Nearest */
             nearest: components["schemas"]["NearestFragment"][];
+            /** Source */
+            source?: "vehicle_memory" | null;
             /** Norms Conflict */
             norms_conflict?: components["schemas"]["NormConflictRow"][] | null;
             manufacturer_contact?: components["schemas"]["ManufacturerContactCitation"] | null;
@@ -1282,6 +1301,36 @@ export interface components {
             /** Note */
             note?: string | null;
         };
+        /** ResumeExchange */
+        ResumeExchange: {
+            /** Id */
+            id: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Login */
+            login: string;
+            /** Session Id */
+            session_id: string | null;
+            /** Anomaly Type */
+            anomaly_type: string | null;
+            /** Anomaly Title */
+            anomaly_title: string | null;
+            /** Question */
+            question: string;
+            /** Status */
+            status: components["schemas"]["AnswerStatus"] | "error";
+            /** Summary */
+            summary: string;
+            /** Draft Id */
+            draft_id: string | null;
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Inspection Confirmed */
+            inspection_confirmed: boolean;
+        };
         /**
          * Role
          * @enum {string}
@@ -1428,6 +1477,23 @@ export interface components {
             references_ui: components["schemas"]["TicketReferenceView"][];
             /** Parts Ui */
             parts_ui: components["schemas"]["TicketPartView"][];
+        };
+        /** TicketHistoryEntry */
+        TicketHistoryEntry: {
+            /** Draft Id */
+            draft_id: string;
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Session Id */
+            session_id: string;
+            /** Anomaly Type */
+            anomaly_type: string;
+            state: components["schemas"]["TicketState"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** TicketPartView */
         TicketPartView: {
@@ -1696,6 +1762,15 @@ export interface components {
             ticket_ids: string[];
             /** Needs Toir Check */
             needs_toir_check: boolean;
+        };
+        /** VehicleResume */
+        VehicleResume: {
+            /** Exchanges */
+            exchanges: components["schemas"]["ResumeExchange"][];
+            /** Open Drafts */
+            open_drafts: components["schemas"]["TicketHistoryEntry"][];
+            /** Tickets */
+            tickets: components["schemas"]["TicketHistoryEntry"][];
         };
         /** VehicleSummary */
         VehicleSummary: {
@@ -2062,6 +2137,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VehicleHistoryResponse"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется согласие или доступ */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    vehicle_resume_api_vehicles__vehicle_id__resume_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vehicle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleResume"];
                 };
             };
             /** @description Требуется вход */

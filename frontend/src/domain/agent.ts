@@ -61,6 +61,7 @@ export interface AgentAnswer {
   citations: Citation[]
   refusal_reason: string | null
   status?: AnswerStatus | null
+  source?: 'vehicle_memory' | null
   nearest?: (CitationPage & { excerpt: string })[]
   norms_conflict?: NormConflictRow[] | null
   manufacturer_contact?: { organization: string; quote: string; citation: Citation } | null

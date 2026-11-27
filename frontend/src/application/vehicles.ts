@@ -32,3 +32,14 @@ export function useVehicleHistory(api: MechanicApi, vehicleId: string, enabled =
     networkMode: 'always',
   })
 }
+
+export function useVehicleResume(api: MechanicApi, vehicleId: string, enabled = true) {
+  const { user } = useAuth()
+  return useQuery({
+    queryKey: ['vehicle-resume', vehicleId, user?.login],
+    queryFn: ({ signal }) => api.getVehicleResume(vehicleId, signal),
+    enabled,
+    retry: false,
+    networkMode: 'always',
+  })
+}

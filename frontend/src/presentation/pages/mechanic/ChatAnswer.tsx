@@ -7,6 +7,7 @@ import type { CitationTarget } from '../../../domain/chat'
 import { splitChatQuantities } from '../../../domain/chatQuantities'
 import { IconShield } from '../../components/icons'
 import { SectionLabel } from '../../components/SectionLabel'
+import { StatusPill } from '../../components/StatusPill'
 import { CitationChip, SourceChips } from './CitationChip'
 
 const badgeTones = {
@@ -100,7 +101,9 @@ export function ChatAnswer({ answer, engine, open }: {
   const hasNearest = nearest.length > 0
   return (
     <>
-      <AnswerStatusBadge status={answer.status} hasCitations={hasCitations} hasNearest={hasNearest} />
+      {answer.source === 'vehicle_memory'
+        ? <StatusPill tone="info">Из истории общения по машине</StatusPill>
+        : <AnswerStatusBadge status={answer.status} hasCitations={hasCitations} hasNearest={hasNearest} />}
       {refusal && <p role="status" className="rounded-xl border border-warn-line bg-warn-bg px-3 py-2 text-warn-text">{refusal}</p>}
       {direct && <ChatText text={direct} />}
       {details.map(({ title, content, checklist }) => (

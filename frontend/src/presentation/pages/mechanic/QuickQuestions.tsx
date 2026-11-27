@@ -1,4 +1,6 @@
-const questions = ['Почему это опасно?', 'Можно ли своим ходом?', 'Момент затяжки', 'Как проверить?']
+import { SectionLabel } from '../../components/SectionLabel'
+
+const questions = ['Почему это опасно?', 'Можно ли своим ходом?', 'Момент затяжки', 'Как проверить?', 'На чём остановились?']
 
 export function QuickQuestions({ disabled, ask }: { disabled: boolean; ask: (question: string) => void }) {
   return (
@@ -17,4 +19,3 @@ export function QuickQuestions({ disabled, ask }: { disabled: boolean; ask: (que
     </section>
   )
 }
-import { SectionLabel } from '../../components/SectionLabel'
