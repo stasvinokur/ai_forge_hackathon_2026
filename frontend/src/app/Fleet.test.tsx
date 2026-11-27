@@ -12,7 +12,7 @@ function openPage(path = '/fleet', options?: Parameters<typeof fleetFixture>[0],
   const fixture = fleetFixture(options)
   const fetcher = vi.fn(async (url: RequestInfo | URL) => url === '/api/costs' ? costs.clone() : fixture.response(String(url)))
   render(<App api={createMechanicApi(fetcher)} />)
-  return { fixture, fetcher, requests: () => fetcher.mock.calls.map(([url]) => String(url)).toSorted() }
+  return { fixture, fetcher, requests: () => fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url !== '/api/audit/pageview').toSorted() }
 }
 
 afterEach(cleanup)

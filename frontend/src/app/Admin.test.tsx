@@ -1,8 +1,9 @@
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, expect, test, vi } from 'vitest'
 import { AuthProvider } from '../application/auth'
+import type { AccessEvent, AccessVisit } from '../domain/access'
 import type { AdminRequest, AdminRequestDetail, AdminSignal } from '../domain/admin'
 import { createMechanicApi } from '../infrastructure/api/mechanicApi'
 import { AuthGuard } from '../presentation/components/AuthGuard'
@@ -35,6 +36,16 @@ const detail: AdminRequestDetail = {
   }],
   events: [{ name: 'verifier', round: 1, at_ms: 15, data: '{"removed_numbers":[]}' }],
 }
+const visit: AccessVisit = {
+  id: 36, login: 'guest', role: 'mechanic', ip: '192.0.2.10', browser: 'Chrome', os: 'Windows',
+  first_at: '2026-11-27T11:36:00Z', last_at: '2026-11-27T11:52:03Z', event_count: 7,
+  pages: ['/mechanic', '/mechanic/T792HO98'],
+}
+const accessEvent: AccessEvent = {
+  id: 37, ts: visit.last_at, kind: 'page', login: visit.login, role: visit.role, method: 'POST',
+  path: '/mechanic/T792HO98', route: '/api/audit/pageview', status: 204, duration_ms: 3, ip: visit.ip,
+  user_agent: 'Chrome/130.0.0.0', session_hash: '0123456789abcdef',
+}
 
 function openAdmin(path: string) {
   let resolved: AdminSignal | undefined
@@ -42,6 +53,9 @@ function openAdmin(path: string) {
   const fetcher = vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
     const url = new URL(String(input), window.location.origin)
     if (url.pathname === '/api/auth/me') return Response.json({ login: 'admin', role: 'admin', consent_granted: true })
+    if (url.pathname === '/api/audit/pageview') throw new TypeError('Тест: сеть недоступна')
+    if (url.pathname === '/api/admin/access') return Response.json([accessEvent])
+    if (url.pathname === '/api/admin/access/visits') return Response.json([visit])
     if (url.pathname === '/api/admin/signals') {
       return Response.json(url.searchParams.get('state') === 'resolved'
         ? (resolved ? [resolved] : [])
@@ -72,6 +86,66 @@ function openAdmin(path: string) {
   render(<App api={createMechanicApi(fetcher)} />)
   return fetcher
 }
+
+test('отправляет просмотр при смене экрана без query и hash, даже если первый запрос не удался', async () => {
+  const fetcher = openAdmin('/admin?state=open#top')
+  const pageviews = () => fetcher.mock.calls.filter(([url]) => url === '/api/audit/pageview')
+  const link = await screen.findByRole('link', { name: 'Журнал запросов' })
+  await waitFor(() => expect(pageviews()).toHaveLength(1))
+  act(() => {
+    window.history.pushState(null, '', '/admin?state=resolved#bottom')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  expect(pageviews()).toHaveLength(1)
+  fireEvent.click(link)
+  await screen.findByRole('heading', { name: 'Журнал запросов' })
+  await waitFor(() => expect(pageviews()).toHaveLength(2))
+  expect(pageviews().map(([, options]) => [options?.method, JSON.parse(String(options?.body))])).toEqual([
+    ['POST', { path: '/admin' }],
+    ['POST', { path: '/admin/requests' }],
+  ])
+})
+
+test('вкладка «Посещения» показывает визиты, ленту и отправляет выбранные фильтры', async () => {
+  const fetcher = openAdmin('/admin')
+  fireEvent.click(await screen.findByRole('link', { name: 'Посещения' }))
+  expect(window.location.pathname).toBe('/admin/access')
+  const visits = within(await screen.findByRole('table', { name: 'Визиты' }))
+  expect(visits.getByText('guest')).toBeTruthy()
+  expect(visits.getByText('Chrome · Windows')).toBeTruthy()
+  expect(visits.getByText('192.0.2.10')).toBeTruthy()
+  expect(visits.getByText('/mechanic/T792HO98')).toBeTruthy()
+  const events = within(await screen.findByRole('table', { name: 'События' }))
+  expect(events.getByText('Просмотр экрана')).toBeTruthy()
+  expect(events.getByRole('cell', { name: '/mechanic/T792HO98' })).toBeTruthy()
+  expect(events.getByText(/^\d{2}\.\d{2} \d{2}:\d{2}:\d{2}$/)).toBeTruthy()
+
+  const eventType = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Тип события' })
+  expect(eventType.selectedOptions[0].textContent).toBe('Посещения (входы и экраны)')
+  const requestsTo = (pathname: string) => fetcher.mock.calls
+    .map(([path]) => new URL(String(path), window.location.origin))
+    .filter((url) => url.pathname === pathname)
+  const accessRequests = () => requestsTo('/api/admin/access')
+  expect(accessRequests()[0].searchParams.getAll('kind')).toEqual(['login', 'login_failed', 'logout', 'page'])
+  expect(requestsTo('/api/admin/access/visits')[0].searchParams.has('kind')).toBe(false)
+
+  fireEvent.change(eventType, { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+  await waitFor(() => expect(accessRequests().at(-1)?.searchParams.has('kind')).toBe(false))
+
+  fireEvent.change(screen.getByLabelText('Логин'), { target: { value: 'guest' } })
+  fireEvent.change(eventType, { target: { value: 'page' } })
+  fireEvent.change(screen.getByLabelText('С даты'), { target: { value: '2026-11-27' } })
+  fireEvent.change(screen.getByLabelText('По дату'), { target: { value: '2026-11-27' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+  await waitFor(() => {
+    const url = accessRequests().at(-1)
+    expect(Object.fromEntries(url?.searchParams ?? [])).toEqual({
+      login: 'guest', kind: 'page', limit: '30', offset: '0',
+      from: new Date('2026-11-27T00:00:00').toISOString(), to: new Date('2026-11-28T00:00:00').toISOString(),
+    })
+  })
+})
 
 const adminSession = { login: 'admin', role: 'admin', consent_granted: true }
 const mechanicSession = { login: 'mechanic', role: 'mechanic', consent_granted: true }

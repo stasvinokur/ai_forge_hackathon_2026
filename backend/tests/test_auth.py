@@ -248,7 +248,7 @@ def test_seed_keeps_only_password_hashes_and_preserves_rows_on_restart(
     user_rows_sql = "SELECT role, password_hash FROM users ORDER BY role"
     with TestClient(build_app(config)), database.connect() as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-        assert conn.execute("PRAGMA user_version").fetchone() == (11,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (12,)
         assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
         columns = conn.execute("PRAGMA table_info(users)").fetchall()
         assert {column[1] for column in columns} == {
@@ -354,7 +354,7 @@ def test_concurrent_database_initialization(config: Settings) -> None:
             startup.result()
 
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (11,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (12,)
 
 
 def test_seed_rolls_back_if_roles_share_login(config: Settings) -> None:

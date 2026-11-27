@@ -343,7 +343,7 @@ def test_migrate_v9_preserves_users_consent_quota_and_history(
         )
     database.initialize()
     with database.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (11,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (12,)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
             "SELECT login, role, password_hash, disabled FROM users"

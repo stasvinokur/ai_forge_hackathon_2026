@@ -105,6 +105,9 @@ function openPage(overrides: Partial<MechanicApi> = {}, path = '/mechanic/T792HO
   const chat = overrides.chat ?? chatEvents()
   const confirmInspection = overrides.confirmInspection ?? vi.fn().mockResolvedValue({ inspection_confirmed: true })
   const api: MechanicApi = {
+    recordPageview: vi.fn().mockResolvedValue(undefined),
+    listAccessEvents: vi.fn(),
+    listAccessVisits: vi.fn(),
     listAdminRequests: vi.fn(),
     getAdminRequest: vi.fn(),
     listAdminSignals: vi.fn(),

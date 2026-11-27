@@ -16,6 +16,9 @@ function openPage(path: string, user: SessionUser | null, overrides: Partial<Mec
     login: vi.fn().mockResolvedValue(mechanic),
     acceptConsent: vi.fn().mockResolvedValue(mechanic),
     logout: vi.fn().mockResolvedValue(undefined),
+    recordPageview: vi.fn().mockResolvedValue(undefined),
+    listAccessEvents: vi.fn().mockResolvedValue([]),
+    listAccessVisits: vi.fn().mockResolvedValue([]),
     listAdminRequests: vi.fn().mockResolvedValue([]),
     getAdminRequest: vi.fn(),
     listAdminSignals: vi.fn().mockResolvedValue([]),
@@ -98,7 +101,8 @@ test('401 рабочего API сбрасывает сохранённую се�
   render(<App />)
   expect(await screen.findByRole('heading', { name: 'Вход в систему' })).toBeTruthy()
   expect(window.location.pathname).toBe('/login')
-  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(['/api/auth/me', '/api/vehicles'])
+  expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path !== '/api/audit/pageview'))
+    .toEqual(['/api/auth/me', '/api/vehicles'])
 })
 
 test.each([
