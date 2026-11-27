@@ -8,6 +8,11 @@ import { createBrowserSpeechInput } from '../infrastructure/speech/browserSpeech
 import { AppHeader } from '../presentation/components/AppHeader'
 import { AuthGuard } from '../presentation/components/AuthGuard'
 import { UserMenu } from '../presentation/components/UserMenu'
+import { AdminLayout } from '../presentation/pages/admin/AdminLayout'
+import { AdminRequestPage } from '../presentation/pages/admin/AdminRequestPage'
+import { AdminRequestsPage } from '../presentation/pages/admin/AdminRequestsPage'
+import { AdminSignalsPage } from '../presentation/pages/admin/AdminSignalsPage'
+import { AdminSummaryPage } from '../presentation/pages/admin/AdminSummaryPage'
 import { ConsentPage } from '../presentation/pages/common/ConsentPage'
 import { LoginPage } from '../presentation/pages/common/LoginPage'
 import { AuditLogPage } from '../presentation/pages/fleet/AuditLogPage'
@@ -43,6 +48,14 @@ export function App({ api: providedApi }: { api?: MechanicApi }) {
       <AuthProvider api={api}>
         <BrowserRouter>
           <Routes>
+            <Route element={<AuthGuard access="admin" />}>
+              <Route path="/admin" element={<AdminLayout />}>
+                <Route index element={<AdminSignalsPage api={api} />} />
+                <Route path="requests" element={<AdminRequestsPage api={api} />} />
+                <Route path="requests/:id" element={<AdminRequestPage api={api} />} />
+                <Route path="summary" element={<AdminSummaryPage api={api} />} />
+              </Route>
+            </Route>
             <Route element={<AppFrame />}>
               <Route element={<AuthGuard access="login" />}>
                 <Route path="/login" element={<LoginPage />} />

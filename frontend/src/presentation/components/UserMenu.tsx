@@ -3,7 +3,7 @@ import { useAuth } from '../../application/auth'
 import type { Role } from '../../domain/auth'
 import { Button } from './Button'
 
-const roleLabel: Record<Role, string> = { mechanic: 'Механик', chief: 'Главный механик' }
+const roleLabel: Record<Role, string> = { mechanic: 'Механик', chief: 'Главный механик', admin: 'Администратор' }
 
 export function UserMenu() {
   const { user, logout, pendingAction } = useAuth()

@@ -62,7 +62,7 @@ export function TicketConfirmCard({ api, review, anomalyTitle, ticketAllowed, bu
         <header className="flex flex-wrap items-start justify-between gap-2 pt-1">
           <div className="grid gap-1">
             <SectionLabel tone="paper">Заявка в ТОиР</SectionLabel>
-            <h3 className="display-heading text-lg leading-snug font-bold">Наряд на дефектовку</h3>
+            <h3 className="display-heading text-lg leading-snug font-bold">Заявка на ремонт</h3>
           </div>
           <p className="font-mono text-xs font-bold text-paper-muted">ред. {draft.revision}</p>
         </header>
@@ -111,7 +111,7 @@ export function TicketConfirmCard({ api, review, anomalyTitle, ticketAllowed, bu
           {urgencySaved && !pending && <p role="status" className="text-sm">Срочность изменена. Проверьте и подтвердите заявку.</p>}
         </fieldset>
         <section className="grid gap-1.5 border-t border-paper-line pt-3" aria-labelledby="ticket-operations">
-          <h4 id="ticket-operations"><SectionLabel tone="paper">Работы</SectionLabel></h4>
+          <h4 id="ticket-operations"><SectionLabel tone="paper">Ремонтные работы</SectionLabel></h4>
           <ol className="list-decimal space-y-1 pl-5 marker:font-mono marker:font-bold marker:text-paper-muted">
             {operations.map((operation, index) => <li key={index}>{operation}</li>)}
           </ol>

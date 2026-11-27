@@ -83,7 +83,7 @@ export interface paths {
         put?: never;
         /**
          * Зафиксировать согласие на обработку данных
-         * @description Система обрабатывает ваш логин и роль для входа и учёта действий. Вопросы к помощнику сохраняются в журнале и в истории машины. Журнал доступен главному механику, а история чата по машине — всей бригаде. Для работы в системе подтвердите согласие на обработку этих данных в соответствии с Федеральным законом № 152-ФЗ «О персональных данных».
+         * @description Система обрабатывает ваш логин и роль для входа и учёта действий. Вопросы к помощнику сохраняются в журнале и в истории машины. Журнал доступен главному механику и администратору, а история чата по машине — всей бригаде. Администратор видит подробности работы помощника по запросу. Для работы в системе подтвердите согласие на обработку этих данных в соответствии с Федеральным законом № 152-ФЗ «О персональных данных».
          */
         post: operations["consent_api_auth_consent_post"];
         delete?: never;
@@ -416,6 +416,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Список запросов помощника */
+        get: operations["list_requests_api_admin_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Детали и трейс запроса */
+        get: operations["get_request_api_admin_requests__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/signals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сигналы по запросам */
+        get: operations["list_signals_api_admin_signals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/signals/{signal_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Отметить сигнал как разобранный */
+        post: operations["resolve_signal_api_admin_signals__signal_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Сводка по запросам и сигналам */
+        get: operations["summary_api_admin_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -426,6 +511,57 @@ export interface components {
             url: string;
             /** Price Rub */
             price_rub: number;
+        };
+        /** AdminRank */
+        AdminRank: {
+            /** Key */
+            key: string;
+            /** Requests */
+            requests: number;
+            /** Signals */
+            signals: number;
+        };
+        /** AdminSignal */
+        AdminSignal: {
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /** Login */
+            login: string;
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string | null;
+            /** Engine Model */
+            engine_model: string | null;
+            /** Question */
+            question: string;
+            /** Id */
+            id: string;
+            /** Request Id */
+            request_id: number;
+            type: components["schemas"]["SignalType"];
+            /** Reason */
+            reason: string;
+            state: components["schemas"]["SignalState"];
+            resolution: components["schemas"]["SignalResolution"] | null;
+        };
+        /** AdminSummary */
+        AdminSummary: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Top Vehicles */
+            top_vehicles: components["schemas"]["AdminRank"][];
+            /** Top Mechanics */
+            top_mechanics: components["schemas"]["AdminRank"][];
+            /** Top Vehicles By Signals */
+            top_vehicles_by_signals: components["schemas"]["AdminRank"][];
+            /** Top Mechanics By Signals */
+            top_mechanics_by_signals: components["schemas"]["AdminRank"][];
         };
         /** Answer */
         Answer: {
@@ -821,6 +957,7 @@ export interface components {
              */
             inspection_confirmed: true;
         };
+        JsonValue: unknown;
         /** LaborRate */
         LaborRate: {
             /** Median */
@@ -1022,11 +1159,125 @@ export interface components {
             /** Pdf Page */
             pdf_page: number;
         };
+        /** RequestDetail */
+        RequestDetail: {
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /** Login */
+            login: string;
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string | null;
+            /** Engine Model */
+            engine_model: string | null;
+            /** Question */
+            question: string;
+            /** Id */
+            id: number;
+            /** Session Id */
+            session_id: string | null;
+            status: components["schemas"]["RequestStatus"];
+            /** Answer Kind */
+            answer_kind: string | null;
+            /** Latency Ms */
+            latency_ms: number | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Cached Tokens */
+            cached_tokens: number | null;
+            /** Cost */
+            cost: string | null;
+            /** Round Count */
+            round_count: number | null;
+            /** Tool Count */
+            tool_count: number;
+            /** Has Error */
+            has_error: boolean;
+            /** Interrupted */
+            interrupted: boolean;
+            /** Draft Id */
+            draft_id: string | null;
+            /** Ticket Id */
+            ticket_id: string | null;
+            /** Answer */
+            answer: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Sources */
+            sources: components["schemas"]["JsonValue"][];
+            /** Rounds */
+            rounds: components["schemas"]["TraceRound"][];
+            /** Events */
+            events: components["schemas"]["TraceEvent"][];
+            /** Error */
+            error: string | null;
+            /** Error Detail */
+            error_detail: string | null;
+        };
+        /** RequestItem */
+        RequestItem: {
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /** Login */
+            login: string;
+            /** Vehicle Id */
+            vehicle_id: string;
+            /** Garage No */
+            garage_no: string | null;
+            /** Engine Model */
+            engine_model: string | null;
+            /** Question */
+            question: string;
+            /** Id */
+            id: number;
+            /** Session Id */
+            session_id: string | null;
+            status: components["schemas"]["RequestStatus"];
+            /** Answer Kind */
+            answer_kind: string | null;
+            /** Latency Ms */
+            latency_ms: number | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Cached Tokens */
+            cached_tokens: number | null;
+            /** Cost */
+            cost: string | null;
+            /** Round Count */
+            round_count: number | null;
+            /** Tool Count */
+            tool_count: number;
+            /** Has Error */
+            has_error: boolean;
+            /** Interrupted */
+            interrupted: boolean;
+            /** Draft Id */
+            draft_id: string | null;
+            /** Ticket Id */
+            ticket_id: string | null;
+        };
+        RequestStatus: components["schemas"]["AnswerStatus"] | "error";
+        /** ResolveSignal */
+        ResolveSignal: {
+            /** Note */
+            note?: string | null;
+        };
         /**
          * Role
          * @enum {string}
          */
-        Role: "mechanic" | "chief";
+        Role: "mechanic" | "chief" | "admin";
         /** Session */
         Session: {
             /** Session Id */
@@ -1086,6 +1337,22 @@ export interface components {
          * @enum {string}
          */
         SignalQuality: "good" | "warning" | "bad";
+        /** SignalResolution */
+        SignalResolution: {
+            /** Login */
+            login: string;
+            /**
+             * Resolved At
+             * Format: date-time
+             */
+            resolved_at: string;
+            /** Note */
+            note: string | null;
+        };
+        /** @enum {string} */
+        SignalState: "open" | "resolved";
+        /** @enum {string} */
+        SignalType: "not_found" | "conflict" | "refused" | "error" | "inapplicable";
         /** StepCitation */
         StepCitation: {
             /** Designation */
@@ -1227,6 +1494,95 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** TraceAttempt */
+        TraceAttempt: {
+            /** Number */
+            number: number;
+            /** Latency Ms */
+            latency_ms: number;
+            usage: components["schemas"]["TraceUsage"] | null;
+            /** Error */
+            error: string | null;
+            /** Content */
+            content?: string | null;
+            /** Reasoning */
+            reasoning?: string | null;
+            /** Reasoning Field */
+            reasoning_field?: string | null;
+            /**
+             * Tool Calls
+             * @default []
+             */
+            tool_calls: components["schemas"]["TraceCall"][];
+        };
+        /** TraceCall */
+        TraceCall: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Arguments */
+            arguments: string;
+            /** Result */
+            result?: string | null;
+            /** Error */
+            error?: string | null;
+            /** At Ms */
+            at_ms?: number | null;
+        };
+        /** TraceEvent */
+        TraceEvent: {
+            /** Name */
+            name: string;
+            /** Round */
+            round: number | null;
+            /** At Ms */
+            at_ms: number;
+            /** Data */
+            data: string;
+        };
+        /** TraceRound */
+        TraceRound: {
+            /** Number */
+            number: number;
+            /** Latency Ms */
+            latency_ms: number;
+            usage: components["schemas"]["TraceUsage"] | null;
+            /** Error */
+            error: string | null;
+            /** Content */
+            content?: string | null;
+            /** Reasoning */
+            reasoning?: string | null;
+            /** Reasoning Field */
+            reasoning_field?: string | null;
+            /**
+             * Tool Calls
+             * @default []
+             */
+            tool_calls: components["schemas"]["TraceCall"][];
+            /** At Ms */
+            at_ms: number;
+            /** Prompt Hash */
+            prompt_hash: string;
+            /** Tool Choice */
+            tool_choice: string;
+            /** Error Detail */
+            error_detail: string | null;
+            /** Attempts */
+            attempts: components["schemas"]["TraceAttempt"][];
+        };
+        /** TraceUsage */
+        TraceUsage: {
+            /** Prompt */
+            prompt: number;
+            /** Completion */
+            completion: number;
+            /** Cached Tokens */
+            cached_tokens: number;
+            /** Cost */
+            cost: string | null;
         };
         /** Trend */
         Trend: {
@@ -2703,6 +3059,264 @@ export interface operations {
             };
             /** @description Цены ЕИС недоступны */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    list_requests_api_admin_requests_get: {
+        parameters: {
+            query?: {
+                date_from?: string | null;
+                date_to?: string | null;
+                vehicle_id?: string | null;
+                login?: string | null;
+                status?: components["schemas"]["RequestStatus"] | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestItem"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    get_request_api_admin_requests__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestDetail"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    list_signals_api_admin_signals_get: {
+        parameters: {
+            query?: {
+                state?: "open" | "resolved";
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSignal"][];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    resolve_signal_api_admin_signals__signal_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                signal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveSignal"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignalResolution"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+        };
+    };
+    summary_api_admin_summary_get: {
+        parameters: {
+            query?: {
+                date_from?: string | null;
+                date_to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSummary"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Требуется роль администратора и согласие */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthErrorResponse"];
+                };
+            };
+            /** @description Некорректные данные запроса */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

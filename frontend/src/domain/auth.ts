@@ -1,4 +1,4 @@
-export type Role = 'mechanic' | 'chief'
+export type Role = 'mechanic' | 'chief' | 'admin'
 
 export interface SessionUser {
   login: string

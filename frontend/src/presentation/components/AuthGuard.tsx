@@ -4,7 +4,7 @@ import type { Role } from '../../domain/auth'
 
 type Access = Role | 'login' | 'consent' | 'start' | 'workshop'
 
-const roleStart: Record<Role, string> = { mechanic: '/mechanic', chief: '/fleet' }
+const roleStart: Record<Role, string> = { mechanic: '/mechanic', chief: '/fleet', admin: '/admin' }
 
 export function AuthGuard({ access }: { access: Access }) {
   const { status, user, retry } = useAuth()
@@ -24,7 +24,7 @@ export function AuthGuard({ access }: { access: Access }) {
     return access === 'consent' ? <Outlet /> : <Navigate to="/consent" replace />
   }
 
-  return access === user.role || access === 'workshop'
+  return access === user.role || (access === 'workshop' && user.role !== 'admin')
     ? <Outlet />
     : <Navigate to={roleStart[user.role]} replace />
 }

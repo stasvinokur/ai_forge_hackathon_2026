@@ -32,10 +32,18 @@ async function readError(response: Response): Promise<ApiError> {
 async function readUser(response: Response): Promise<SessionUser> {
   const user: AuthUser = await response.json()
   if (!user || typeof user.login !== 'string' || typeof user.consent_granted !== 'boolean' ||
-    (user.role !== 'mechanic' && user.role !== 'chief')) {
+    (user.role !== 'mechanic' && user.role !== 'chief' && user.role !== 'admin')) {
     throw new Error('Сервер прислал некорректные данные пользователя.')
   }
   return { login: user.login, role: user.role, consentGranted: user.consent_granted }
+}
+
+function queryString(filters: object): string {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) {
+    if (typeof value === 'string' || typeof value === 'number') query.set(key, String(value))
+  }
+  return query.size ? `?${query}` : ''
 }
 
 export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?: () => void): MechanicApi {
@@ -67,6 +75,28 @@ export function createMechanicApi(fetcher: typeof fetch = fetch, onUnauthorized?
     },
     async logout() {
       await request('/api/auth/logout', { method: 'POST' })
+    },
+    async listAdminRequests(filters, signal) {
+      const items: components['schemas']['RequestItem'][] = await (await request(`/api/admin/requests${queryString(filters)}`, { signal })).json()
+      return items
+    },
+    async getAdminRequest(id, signal) {
+      const detail: components['schemas']['RequestDetail'] = await (await request(`/api/admin/requests/${encodeURIComponent(id)}`, { signal })).json()
+      return detail
+    },
+    async listAdminSignals(state, offset, limit, signal) {
+      const signals: components['schemas']['AdminSignal'][] = await (await request(`/api/admin/signals${queryString({ state, offset, limit })}`, { signal })).json()
+      return signals
+    },
+    async resolveAdminSignal(id, note) {
+      const resolution: components['schemas']['SignalResolution'] = await (await request(
+        `/api/admin/signals/${encodeURIComponent(id)}/resolve`, jsonRequest({ note }),
+      )).json()
+      return resolution
+    },
+    async getAdminSummary(period, signal) {
+      const summary: components['schemas']['AdminSummary'] = await (await request(`/api/admin/summary${queryString(period)}`, { signal })).json()
+      return summary
     },
     async listVehicles(signal) {
       const vehicles: components['schemas']['VehicleListItem'][] = await (await request('/api/vehicles', { signal })).json()

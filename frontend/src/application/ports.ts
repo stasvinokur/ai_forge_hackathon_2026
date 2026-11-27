@@ -1,4 +1,7 @@
 import type { AgentEvent } from '../domain/agent'
+import type {
+  AdminFilters, AdminPeriod, AdminRequest, AdminRequestDetail, AdminSignal, AdminSummary, SignalResolution, SignalState,
+} from '../domain/admin'
 import type { SessionUser } from '../domain/auth'
 import type { ChatMessage, CitationTarget } from '../domain/chat'
 import type { CostsOverview } from '../domain/costs'
@@ -52,7 +55,15 @@ export interface PartOfferAcceptance {
   price_rub: number
 }
 
-export interface MechanicApi {
+export interface AdminApi {
+  listAdminRequests(filters: AdminFilters, signal?: AbortSignal): Promise<AdminRequest[]>
+  getAdminRequest(id: string, signal?: AbortSignal): Promise<AdminRequestDetail>
+  listAdminSignals(state: SignalState, offset: number, limit: number, signal?: AbortSignal): Promise<AdminSignal[]>
+  resolveAdminSignal(id: string, note?: string): Promise<SignalResolution>
+  getAdminSummary(period: AdminPeriod, signal?: AbortSignal): Promise<AdminSummary>
+}
+
+export interface MechanicApi extends AdminApi {
   login(credentials: LoginCredentials): Promise<SessionUser>
   getSession(signal?: AbortSignal): Promise<SessionUser | null>
   acceptConsent(): Promise<SessionUser>
