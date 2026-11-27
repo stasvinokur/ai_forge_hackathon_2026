@@ -15,6 +15,7 @@ export interface Verdict {
   reasons: string[]
   references: { doc_id: string; page: number }[]
   inspection_confirmed: boolean
+  rerecord_recommended?: boolean
 }
 
 export interface CitationPage {
@@ -62,6 +63,7 @@ export interface AgentAnswer {
   status?: AnswerStatus | null
   nearest?: (CitationPage & { excerpt: string })[]
   norms_conflict?: NormConflictRow[] | null
+  manufacturer_contact?: { organization: string; quote: string; citation: Citation } | null
   parts_offers?: PartsOffers[] | null
   parts_search_notice?: string | null
 }

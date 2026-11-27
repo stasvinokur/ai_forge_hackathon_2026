@@ -39,6 +39,8 @@ export function presentVerdict(verdict: Verdict, blockReason?: string | null) {
   let notice: string | null = null
   if (verdict.signal_quality === 'bad') {
     notice = 'Запись непригодна: выводов о двигателе нет, повторите запись'
+  } else if (!failed && verdict.rerecord_recommended) {
+    notice = 'Сначала повторите запись. Осмотр узла по-прежнему доступен.'
   } else if (!failed && belowThreshold) {
     notice = needsInspection
       ? 'Ниже порога — вердикт предварительный: сначала осмотр, потом заявка'

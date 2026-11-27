@@ -583,6 +583,7 @@ export interface components {
             nearest: components["schemas"]["NearestFragment"][];
             /** Norms Conflict */
             norms_conflict?: components["schemas"]["NormConflictRow"][] | null;
+            manufacturer_contact?: components["schemas"]["ManufacturerContactCitation"] | null;
             /** Parts Offers */
             parts_offers?: components["schemas"]["PartsOffers"][] | null;
             /** Parts Search Notice */
@@ -1001,6 +1002,14 @@ export interface components {
             doc_id: string;
             /** Page */
             page: number;
+        };
+        /** ManufacturerContactCitation */
+        ManufacturerContactCitation: {
+            /** Organization */
+            organization: string;
+            /** Quote */
+            quote: string;
+            citation: components["schemas"]["Citation"];
         };
         /** MarketOfferConflictResponse */
         MarketOfferConflictResponse: {
@@ -1726,6 +1735,11 @@ export interface components {
              * @default []
              */
             references: components["schemas"]["ManualPage"][];
+            /**
+             * Rerecord Recommended
+             * @default false
+             */
+            rerecord_recommended: boolean;
             /** Vehicle Id */
             vehicle_id: string;
             /** Session Id */

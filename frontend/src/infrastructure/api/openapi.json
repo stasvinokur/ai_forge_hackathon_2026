@@ -2602,6 +2602,16 @@
             ],
             "title": "Norms Conflict"
           },
+          "manufacturer_contact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManufacturerContactCitation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "parts_offers": {
             "anyOf": [
               {
@@ -3981,6 +3991,30 @@
           "page"
         ],
         "title": "ManualPage"
+      },
+      "ManufacturerContactCitation": {
+        "properties": {
+          "organization": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Organization"
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Quote"
+          },
+          "citation": {
+            "$ref": "#/components/schemas/Citation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "organization",
+          "quote",
+          "citation"
+        ],
+        "title": "ManufacturerContactCitation"
       },
       "MarketOfferConflictResponse": {
         "properties": {
@@ -6517,6 +6551,11 @@
             "type": "array",
             "title": "References",
             "default": []
+          },
+          "rerecord_recommended": {
+            "type": "boolean",
+            "title": "Rerecord Recommended",
+            "default": false
           },
           "vehicle_id": {
             "type": "string",

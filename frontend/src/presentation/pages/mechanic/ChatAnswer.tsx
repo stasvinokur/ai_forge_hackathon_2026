@@ -93,6 +93,7 @@ export function ChatAnswer({ answer, engine, open }: {
   open: (target: CitationTarget) => void
 }) {
   const { direct, refusal, details, sources, limitations } = presentAnswer(answer, engine)
+  const contact = answer.manufacturer_contact
   const hasCitations = sources.length > 0 || details.some(({ content }) =>
     typeof content !== 'string' && content.steps.some(({ citations }) => citations.length > 0))
   const nearest = answer.status === 'not_found' ? (answer.nearest ?? []).slice(0, 3) : []
@@ -159,6 +160,14 @@ export function ChatAnswer({ answer, engine, open }: {
         <section className="grid min-w-0 gap-1.5 rounded-2xl border border-dashed border-muted/55 p-3 text-sm text-text-2">
           <h3 className="font-bold text-text">Ограничения</h3>
           <ChatText text={limitations} />
+        </section>
+      )}
+      {contact && (
+        <section className="grid min-w-0 justify-items-start gap-1.5 wrap-anywhere">
+          <SectionLabel as="h3">Контакт производителя</SectionLabel>
+          <p className="text-sm font-bold">{contact.organization}</p>
+          <blockquote className="text-sm text-text-2">{contact.quote}</blockquote>
+          <CitationChip target={citationTarget(contact.citation, contact.quote)} open={open} />
         </section>
       )}
       {hasNearest && (

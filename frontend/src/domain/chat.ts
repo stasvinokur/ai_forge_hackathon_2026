@@ -53,7 +53,10 @@ export function presentAnswer(answer: AgentAnswer, engine: string) {
   const evidenceText = [sections.answer, sections.checks, sections.repair, sections.observations, sections.hypotheses]
     .filter((section): section is string => typeof section === 'string').join('\n')
   const highlight = hasCitedSteps ? undefined : pageHighlight(evidenceText)
-  const sources = uniqueCitationPages(answer.citations).map((citation) => citationTarget(citation, highlight))
+  const contact = answer.manufacturer_contact
+  const sources = uniqueCitationPages(answer.citations.filter((citation) =>
+    citation.chunk_id !== contact?.citation.chunk_id || citation.pdf_page !== contact.citation.pdf_page,
+  )).map((citation) => citationTarget(citation, highlight))
 
   return {
     direct, refusal, details, sources,
@@ -72,13 +75,13 @@ function sectionText(section: string | undefined, hasNormsConflict: boolean): st
 function fallbackRefusalMessage(reason: string, engine: string): string {
   switch (reason) {
     case 'low_relevance':
-      return `В руководстве на ${engine} не нашлось ответа. Рекомендую осмотр и дефектовку узла.`
+      return `В руководстве на ${engine} нет ответа. Сфотографируйте маркировку узла и зафиксируйте наблюдаемый симптом.`
     case 'unsupported_engine':
       return 'В базе нет руководства для указанного двигателя. Рекомендую осмотр и дефектовку узла.'
     case 'different_engine':
       return `У выбранной машины двигатель ${engine}. Выберите машину с двигателем, о котором спрашиваете.`
     case 'insufficient_data':
-      return 'Данных недостаточно. Проведите осмотр и дефектовку узла.'
+      return 'В руководстве нет ответа. Сфотографируйте маркировку узла и зафиксируйте наблюдаемый симптом.'
     case 'inapplicable':
       return 'Проверьте двигатель и комплектацию машины. Осмотрите узел по симптомам.'
     default:

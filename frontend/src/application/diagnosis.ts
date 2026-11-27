@@ -20,7 +20,7 @@ const toolMessages: Readonly<Record<string, string>> = {
 }
 
 const responseError = 'Не удалось получить ответ. Попробуйте ещё раз.'
-const quotaError = 'Дневной лимит вопросов исчерпан. Попробуйте завтра или обратитесь к главному механику.'
+const quotaError = 'Дневной лимит вопросов исчерпан. Попробуйте завтра.'
 
 function chatErrorMessage(message: string, status?: number) {
   if (status === 429) {
