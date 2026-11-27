@@ -25,16 +25,21 @@ _NOMINAL_BODY = re.compile(
     r":\s*\S|\b(?:следует|необходимо|нужно|проводится|выполняется|производится)\b",
     re.IGNORECASE,
 )
+_CONDITION_START = re.compile(
+    r"\b(?:при|если|когда|пока|перед|после|без|до|в\s+случае)\b|"
+    r"\b(?:на\s+(?:горяч|холод|прогрет|остыв)\w*|прежде\s+чем)",
+    re.IGNORECASE,
+)
 _CONDITION = re.compile(
-    r"[,;]|\b(?:при|если|чтобы|перед|после|без|до|в\s+случае|долж(?:ен|н[аоы])\s+быть)\b|"
-    r"\bна\s+(?:горяч|холод|прогрет|остыв)\w*",
+    rf"[,;]|{_CONDITION_START.pattern}|\b(?:чтобы|долж(?:ен|н[аоы])\s+быть)\b",
     re.IGNORECASE,
 )
 _REQUIRED = re.compile(r"\bдолж(?:ен|н[аоы])\s+быть\s*$", re.IGNORECASE)
-_DIRECTIVE = re.compile(
-    r"^(?:при|после|перед|если)\b|\b(?:следует|необходимо|нужно|надо|требуется|должен|должна|должны)\s*$",
+_MODAL = re.compile(
+    r"\b(?:следует|необходимо|нужно|надо|требуется|должен|должна|должны)\s*$",
     re.IGNORECASE,
 )
+_CONDITION_WORDS = re.compile(r"[\w-]+|[<>≤≥=+%°]")
 _NORM = re.compile(
     r"\bдолжн[оаы]\s+быть\s+(?=(?:\d|в\s+пределах|не\s+(?:менее|более|ниже|выше)))",
     re.IGNORECASE,
@@ -65,6 +70,7 @@ class _Action(NamedTuple):
     kind: str
     target: set[str]
     terms: set[str]
+    conditions: frozenset[tuple[str, ...]] = frozenset()
 
 
 class Prescription(NamedTuple):
@@ -78,6 +84,14 @@ def _statements(text: str) -> Iterable[tuple[str, bool]]:
         for position, sentence in enumerate(_SENTENCE.split(item)):
             if sentence.strip():
                 yield sentence.strip(), index > 0 and position == 0
+
+
+def _conditions(before: str, after: str) -> frozenset[tuple[str, ...]]:
+    return frozenset(
+        tuple(_CONDITION_WORDS.findall(text[start.start() :].casefold().replace("ё", "е")))
+        for text in (_MODAL.sub("", before.strip()), after)
+        if (start := _CONDITION_START.search(text)) is not None
+    )
 
 
 class ProcedureActions:
@@ -140,7 +154,7 @@ class ProcedureActions:
             if _PASSIVE.fullmatch(match[0]):
                 if _REQUIRED.search(prefix):
                     matches.append(match)
-            elif not prefix or _DIRECTIVE.search(prefix):
+            elif not prefix or _CONDITION_START.match(prefix) or _MODAL.search(prefix):
                 matches.append(match)
         if (
             not matches
@@ -157,6 +171,7 @@ class ProcedureActions:
                 match.lastgroup,
                 term_keys(_CONDITION.split(subject, maxsplit=1)[0]) - _FILLER,
                 term_keys(f"{before} {after}") - _FILLER,
+                _conditions(before, after),
             )
         # Численное «давление масла … должно быть» задаёт применимый контрольный замер.
         if not matches and (norm := _NORM.search(text)):
@@ -195,7 +210,7 @@ class ProcedureActions:
                                 target | previous.target,
                                 terms | previous.terms,
                             )
-                        previous = _Action(action.kind, target, terms)
+                        previous = action._replace(target=target, terms=terms)
                         for node in node_terms:
                             if node <= section_terms and (
                                 node & target
@@ -206,7 +221,7 @@ class ProcedureActions:
                         if any(node <= target for node in node_terms):
                             result.append(
                                 Prescription(
-                                    source, clause, _Action(action.kind, target, terms)
+                                    source, clause, action._replace(target=target, terms=terms)
                                 )
                             )
         return tuple(result)
@@ -220,6 +235,7 @@ class ProcedureActions:
                     action.kind == item.action.kind
                     and action.target <= item.action.target
                     and action.terms <= item.action.terms
+                    and action.conditions == item.action.conditions
                     and verify_answer(
                         clause,
                         cited_chunk_ids=(item.source.chunk_id,),

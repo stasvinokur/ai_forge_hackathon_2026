@@ -17,15 +17,16 @@ from mechanic.domain.rules.numbers import extract_quantities
 
 FAULT_CODE = re.compile(r"(?<!\w)F(?:0[1-9]|1[0-4])(?!\w)", re.IGNORECASE)
 REFERRAL = re.compile(
-    r"\bспециалист\w*\b|\bглавн\w*\s+механик\w*\b|"
-    r"\b(?:в|через)\s+(?:(?:специализированн\w*|авторизованн\w*|официальн\w*)\s+)+"
-    r"(?:мастерск\w*|сервис\w*|дилер\w*)\b|"
-    r"\b(?:обрат\w*|переда\w*|проконсульт\w*|соглас\w*|свяж\w*|"
+    r"\b(?:обрат\w*|обраща\w*|переда\w*|проконсульт\w*|консультаци\w*|соглас\w*|свяж\w*|"
     r"уточн\w*|доверь\w*|посет\w*|направ\w*|отвез\w*|достав\w*|"
     r"приглас\w*)\b[^.!?\n]{0,100}"
-    r"\b(?:(?:авто)?сервис\w*|сто|дилер\w*|мастер\w*|эксперт\w*|"
+    r"\b(?:(?:авто)?сервис\w*|сто|дилер\w*|мастер\w*|эксперт\w*|специалист\w*|"
     r"профессионал\w*|механик\w*|производител\w*|изготовител\w*|"
-    r"техподдержк\w*|служб\w*\s+(?:технической\s+)?поддержки)\b",
+    r"техподдержк\w*|служб\w*\s+(?:технической\s+)?поддержки)\b|"
+    r"\b(?:провести|проводить|проведите|выполнить|выполнять|выполните|"
+    r"произвести|производить)\b[^.!?\n]{0,100}\b(?:в|через)\s+"
+    r"(?:(?:специализированн\w*|авторизованн\w*|официальн\w*)\s+)+"
+    r"(?:мастерск\w*|сервис\w*|дилер\w*)\b",
     re.IGNORECASE,
 )
 _MANUAL = r"(?:в\s+(?:(?:этом|данном|предоставленном|найденном)\s+)?руководств\w*)"
@@ -41,6 +42,11 @@ _MANUAL_GAP = re.compile(
     rf"\b{_MANUAL}\b[^.!?\n]{{0,100}}\bне\s+описан\w*\s+{_PROCEDURE}\b|"
     rf"\b{_PROCEDURE}\b[^.!?\n]{{0,75}}\bне\s+описан\w*\s+{_MANUAL}\b|"
     r"\bруководство\s+не\s+содержит\s+(?:сведений|информации|ответа|инструкции)\b",
+    re.IGNORECASE,
+)
+_MISSING_TOPIC = re.compile(
+    rf"\b{_MANUAL}\b.{{0,120}}\b(?:информации|сведений|данных|указаний|инструкций|ответа)"
+    r"\s+(?:об?|по|для)\s+[^.!?\n]{1,110}?\s+нет(?=\s*(?:[.!?,:;—–-]|$))",
     re.IGNORECASE,
 )
 _DASH = r"[-‐‑–—]"
@@ -154,7 +160,9 @@ class Refusal:
 
 def reports_missing_information(text: str) -> bool:
     first_statement = re.split(r"(?<=[.!?])\s+|\n", text.strip(), maxsplit=1)[0]
-    return _MANUAL_GAP.search(first_statement) is not None
+    # Точки внутри обозначений руководств не прерывают проверку предложения.
+    first_statement = re.sub(r"(?<=\d)\.(?=\d)", "-", first_statement)
+    return bool(_MANUAL_GAP.search(first_statement) or _MISSING_TOPIC.search(first_statement))
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +188,10 @@ OPERATION_NEXT_STEP = (
 OPERATION_DATA_MISSING = Refusal(
     "insufficient_data",
     OPERATION_NEXT_STEP,
+)
+TOWING_DATA_MISSING = Refusal(
+    "insufficient_data",
+    "В руководстве нет правила буксировки для этих условий.",
 )
 
 

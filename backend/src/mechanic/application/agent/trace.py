@@ -21,6 +21,10 @@ from mechanic.application.ports import (
 from mechanic.domain.rules.privacy import JournalRedactor
 
 TRACE_FIELD_LIMIT = 20_000
+TRACE_TURN_BYTE_LIMIT = 256 * 1024
+TRACE_TOOL_CALL_LIMIT = 32
+TRACE_EVENT_LIMIT = 64
+_SUMMARY_BYTES = 512
 _TRUNCATED = " … [обрезано]"
 
 
@@ -41,6 +45,17 @@ def _usage(usage: LLMUsage | None) -> JsonValue:
     }
 
 
+def _size(value: JsonValue) -> int:
+    # Размер в том же представлении, в котором трейс записывается в SQLite.
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def _attempt_items(attempts: Sequence[LLMAttempt], *, completed: bool) -> int:
+    return len(attempts) + sum(len(attempt.tool_calls) for attempt in (
+        attempts[:-1] if completed else attempts
+    ))
+
+
 class TurnTrace:
     def __init__(self, redactor: JournalRedactor) -> None:
         self._redactor = redactor
@@ -48,12 +63,30 @@ class TurnTrace:
         self._rounds: list[JsonValue] = []
         self._events: list[JsonValue] = []
         self._pending: dict[str, dict[str, JsonValue]] = {}
+        self._bytes = _size({"rounds": [], "events": []})
+        self._round_count = 0
+        self._event_round: int | None = None
+        self._saved_calls = 0
+        self._skipped = 0
         self.tool_count = 0
         self.failed = False
 
     @property
     def round_count(self) -> int:
-        return len(self._rounds)
+        return self._round_count
+
+    def _reserve(self, size: int, *, items: int = 1) -> bool:
+        if self._bytes + size > TRACE_TURN_BYTE_LIMIT - _SUMMARY_BYTES:
+            self._skipped += items
+            return False
+        self._bytes += size
+        return True
+
+    def _append(self, entries: list[JsonValue], entry: JsonValue, *, items: int = 1) -> bool:
+        if not self._reserve(_size(entry) + (2 if entries else 0), items=items):
+            return False
+        entries.append(entry)
+        return True
 
     def _text(self, value: str | None) -> str | None:
         return _bound(self._redactor.text(value)) if value is not None else None
@@ -77,26 +110,47 @@ class TurnTrace:
             "arguments": self._json(arguments),
         }
 
-    def _attempts(
-        self, attempts: Sequence[LLMAttempt], *, completed: bool
-    ) -> list[JsonValue]:
-        entries: list[JsonValue] = []
+    def _record_calls(
+        self, entries: list[JsonValue], calls: Sequence[LLMToolCall], *, pending: bool = False
+    ) -> None:
+        for index, call in enumerate(calls):
+            remaining = len(calls) - index
+            if self._saved_calls == TRACE_TOOL_CALL_LIMIT:
+                self._skipped += remaining
+                break
+            entry = self._call(call)
+            if pending:
+                entry.update(result=None, error=None)
+            if not self._append(entries, entry, items=remaining):
+                break
+            self._saved_calls += 1
+            if pending:
+                self._pending[call.id] = entry
+
+    def _record_attempts(
+        self, entries: list[JsonValue], attempts: Sequence[LLMAttempt], *, completed: bool
+    ) -> None:
         for number, attempt in enumerate(attempts, 1):
+            calls: list[JsonValue] = []
             entry: dict[str, JsonValue] = {
                 "number": number,
                 "latency_ms": round(attempt.latency_ms, 3),
                 "usage": _usage(attempt.usage),
                 "error": self._text(attempt.error),
             }
-            if not completed or number != len(attempts):
+            has_payload = not completed or number != len(attempts)
+            if has_payload:
                 entry.update(
                     content=self._text(attempt.content),
                     reasoning=self._text(attempt.reasoning),
                     reasoning_field=self._text(attempt.reasoning_field),
-                    tool_calls=[self._call(call) for call in attempt.tool_calls],
+                    tool_calls=calls,
                 )
-            entries.append(entry)
-        return entries
+            if not self._append(entries, entry):
+                self._skipped += _attempt_items(attempts[number - 1 :], completed=completed) - 1
+                break
+            if has_payload:
+                self._record_calls(calls, attempt.tool_calls)
 
     def model_round(
         self,
@@ -108,12 +162,8 @@ class TurnTrace:
         failure: BaseException | None = None,
     ) -> None:
         self._pending.clear()
-        for call in result.tool_calls if result is not None else ():
-            self._pending[call.id] = {
-                **self._call(call),
-                "result": None,
-                "error": None,
-            }
+        self._round_count += 1
+        self._event_round = None
         error = failure if isinstance(failure, LLMRequestError) else None
         failure_message = None
         if failure is not None:
@@ -123,10 +173,15 @@ class TurnTrace:
                 else f"Вызов модели завершился с ошибкой ({type(failure).__name__})."
             )
         self.failed |= failure is not None
-        self.tool_count += len(result.tool_calls) if result is not None else 0
-        self._rounds.append(
+        calls = result.tool_calls if result is not None else ()
+        attempts = result.attempts if result is not None else error.attempts if error else ()
+        self.tool_count += len(calls)
+        call_entries: list[JsonValue] = []
+        attempt_entries: list[JsonValue] = []
+        if not self._append(
+            self._rounds,
             {
-                "number": len(self._rounds) + 1,
+                "number": self.round_count,
                 "at_ms": self._elapsed(),
                 "prompt_hash": sha256(
                     "\n".join(
@@ -149,7 +204,7 @@ class TurnTrace:
                 "reasoning_field": self._text(result.reasoning_field)
                 if result is not None
                 else None,
-                "tool_calls": list(self._pending.values()),
+                "tool_calls": call_entries,
                 "error": self._text(failure_message),
                 "error_detail": self._text(
                     result.error_detail
@@ -158,16 +213,14 @@ class TurnTrace:
                     if error
                     else None
                 ),
-                "attempts": self._attempts(
-                    result.attempts
-                    if result is not None
-                    else error.attempts
-                    if error
-                    else (),
-                    completed=result is not None,
-                ),
-            }
-        )
+                "attempts": attempt_entries,
+            },
+        ):
+            self._skipped += len(calls) + _attempt_items(attempts, completed=result is not None)
+            return
+        self._event_round = self.round_count
+        self._record_calls(call_entries, calls, pending=True)
+        self._record_attempts(attempt_entries, attempts, completed=result is not None)
 
     async def chat(
         self,
@@ -189,19 +242,27 @@ class TurnTrace:
 
     def tool_result(self, call: LLMToolCall, data: JsonValue) -> None:
         if tool := self._pending.get(call.id):
-            tool["result"] = self._json(data)
-            tool["at_ms"] = self._elapsed()
+            updates: dict[str, JsonValue] = {"result": self._json(data), "at_ms": self._elapsed()}
             if isinstance(data, dict) and isinstance(error := data.get("error"), str):
-                tool["error"] = self._text(error)
+                updates["error"] = self._text(error)
+            self._update_tool(tool, updates)
+
+    def _update_tool(self, tool: dict[str, JsonValue], updates: dict[str, JsonValue]) -> None:
+        if self._reserve(_size({**tool, **updates}) - _size(tool)):
+            tool.update(updates)
 
     def action(self, name: str, data: JsonValue) -> None:
-        self._events.append(
+        if len(self._events) == TRACE_EVENT_LIMIT - 1:
+            self._skipped += 1
+            return
+        self._append(
+            self._events,
             {
                 "name": name,
-                "round": self.round_count or None,
+                "round": self._event_round,
                 "at_ms": self._elapsed(),
                 "data": self._json(data),
-            }
+            },
         )
 
     def event(self, event: AgentEvent) -> None:
@@ -210,7 +271,7 @@ class TurnTrace:
         if event.event == "answer":
             for tool in self._pending.values():
                 if tool["name"] == "final_answer" and tool["result"] is not None:
-                    tool["result"] = self._json(event.data)
+                    self._update_tool(tool, {"result": self._json(event.data)})
         self.action(event.event, event.data)
         if event.removed_numbers or event.has_uncited_steps:
             self.action(
@@ -225,4 +286,15 @@ class TurnTrace:
         return round((monotonic() - self._started) * 1000, 3)
 
     def dump(self) -> dict[str, JsonValue]:
-        return {"rounds": self._rounds, "events": self._events}
+        events = self._events
+        if self._skipped:
+            events = [
+                {
+                    "name": f"Пропущено элементов трейса — {self._skipped}",
+                    "round": None,
+                    "at_ms": 0,
+                    "data": self._json({"skipped": self._skipped}),
+                },
+                *events,
+            ]
+        return {"rounds": self._rounds, "events": events}

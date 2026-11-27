@@ -74,7 +74,7 @@ from mechanic.domain.rules.answer_status import AnswerStatus, resolve_answer_sta
 from mechanic.domain.rules.applicability import ApplicabilityMatrix, check_applicability
 from mechanic.domain.rules.injection import sanitize_diagnosis, sanitize_external_text
 from mechanic.domain.rules.numbers import extract_quantities
-from mechanic.domain.rules.privacy import mask_sensitive_text
+from mechanic.domain.rules.privacy import JournalRedactor, mask_sensitive_text
 from mechanic.domain.rules.ticket_policy import (
     TicketBlockReason,
     TicketPolicyError,
@@ -115,7 +115,9 @@ from .norm_conflicts import (
 )
 from .operation import (
     RELEASE_RECOMMENDATION,
+    MovementMode,
     asks_about_operation,
+    movement_modes,
     operation_rules,
     split_statements,
     unsupported_release_prohibition,
@@ -129,6 +131,7 @@ from .refusal import (
     LOW_RELEVANCE,
     OPERATION_DATA_MISSING,
     REFERRAL,
+    TOWING_DATA_MISSING,
     ComponentAnswer,
     Refusal,
     RefusalPolicy,
@@ -268,6 +271,7 @@ class Agent:
         store: MechanicStore | None = None,
         memory_exchanges: int = DEFAULT_MEMORY_EXCHANGES,
         memory_max_chars: int = DEFAULT_MEMORY_MAX_CHARS,
+        journal_redactor: JournalRedactor | None = None,
     ) -> None:
         self._vehicles = vehicles
         self._diagnostics = diagnostics
@@ -291,6 +295,7 @@ class Agent:
         self._store = store
         self._memory_exchanges = memory_exchanges
         self._memory_max_chars = memory_max_chars
+        self._journal_redactor = journal_redactor or JournalRedactor()
 
     async def run_turn(
         self,
@@ -322,7 +327,7 @@ class Agent:
             yield _done(0, LLMUsage(0, 0, 0, Decimal(0)))
             return
 
-        question = mask_sensitive_text(question)
+        question = self._journal_redactor.text(question)
         draft_requested = draft_requested or _requests_draft(question)
         operational = asks_about_operation(question)
         turn = _Turn(
@@ -532,18 +537,12 @@ class Agent:
                 " Механик спрашивает справочное значение или условие из руководства. "
                 "Ответь по источнику. Результат выбранной проверки для этого не нужен."
             )
-        if turn.diagnosis_data is not None:
-            instructions += "\nРезультат выбранной проверки от приложения. Используй его, если он относится к вопросу.\n"
-            instructions += json.dumps(turn.diagnosis_data, ensure_ascii=False)
         system_prompt = (
             f"{SYSTEM_PROMPT}\nМашина: {context.vehicle.vehicle_id}. Двигатель: {context.engine}. "
             f"Сессия: {session}. Черновик: {draft_access}.\n{instructions}"
         )
         messages: list[LLMMessage] = [
-            {
-                "role": "system",
-                "content": f"{system_prompt}\n{MEMORY_PROMPT}" if memory else system_prompt,
-            },
+            _system_message(system_prompt, memory, turn.diagnosis_data),
             {
                 "role": "user",
                 "content": f"{memory}\n\nТекущий вопрос механика:\n{question}"
@@ -580,13 +579,7 @@ class Agent:
                 if outcome.answer is not None:
                     yield self._outcome_answer(turn, outcome.answer)
                     return
-                messages[0] = {
-                    "role": "system",
-                    "content": (
-                        f"{system_prompt}\nРезультат выбранной проверки от приложения.\n"
-                        + json.dumps(outcome.data, ensure_ascii=False)
-                    ),
-                }
+                messages[0] = _system_message(system_prompt, memory, turn.diagnosis_data)
             final_only = turn.rounds == _MAX_ROUNDS - 2
             if final_only:
                 messages.append(
@@ -818,8 +811,18 @@ class Agent:
         block_reason = (
             self._ticket_availability(turn, check)[1] if turn.draft_requested else None
         )
+        code = diagnosis.anomaly_type if diagnosis.status == DiagnosisStatus.ANOMALY else None
+        refusal = (
+            self._refusal_policy.check_applicability(
+                turn.context.engine, code, self._applicability
+            )
+            if code is not None
+            else None
+        )
         answer = None
-        if turn.diagnostic and (
+        if turn.diagnostic and refusal is not None and verdict.color != VerdictColor.GREY:
+            answer = refusal
+        elif turn.diagnostic and (
             verdict.color == VerdictColor.GREY
             or block_reason == TicketBlockReason.INSPECTION_REQUIRED
             or (turn.explicit_diagnosis and verdict.rerecord_recommended)
@@ -845,21 +848,10 @@ class Agent:
             answer = _direct_answer(
                 f"{message}\n\n{block_reason}." if block_reason else message
             )
-        elif (
-            diagnosis.status == DiagnosisStatus.ANOMALY
-            and diagnosis.anomaly_type is not None
-        ):
-            refusal = self._refusal_policy.check_applicability(
-                turn.context.engine, diagnosis.anomaly_type, self._applicability
-            )
-            if refusal is None:
-                data["norms"] = self._norms_for_prompt(turn, diagnosis.anomaly_type)
-                if turn.draft_requested:
-                    data["kit_repairs"] = self._kit_repairs_for_prompt(
-                        turn, diagnosis.anomaly_type
-                    )
-            elif turn.diagnostic:
-                answer = refusal
+        elif code is not None and refusal is None:
+            data["norms"] = self._norms_for_prompt(turn, code)
+            if turn.draft_requested:
+                data["kit_repairs"] = self._kit_repairs_for_prompt(turn, code)
         return _ToolResult(data, events, answer)
 
     def _ticket_availability(
@@ -980,10 +972,13 @@ class Agent:
         diagnosis = turn.diagnosis or context.session
         messages = []
         sources: dict[str, Evidence] = {}
-        has_decision = False
+        decisions: set[MovementMode] = set()
         allowed_docs = self._manuals_by_engine[context.engine]
-        rules = operation_rules(context.engine, question, None) or operation_rules(
-            context.engine, question, diagnosis
+        rules = operation_rules(context.engine, question, None)
+        explicit_modes = {rule.mode for rule in rules}
+        rules += tuple(
+            rule for rule in operation_rules(context.engine, question, diagnosis)
+            if rule.mode not in explicit_modes
         )
         for rule in rules:
             if rule.doc_id not in allowed_docs:
@@ -1008,13 +1003,18 @@ class Agent:
             ):
                 messages.append(f"«{quote}»")
                 sources.update(evidence)
-                has_decision |= rule.answers_operation
-        if not sources:
-            return self._refusal_answer(turn, OPERATION_DATA_MISSING)
-        refusal = None if has_decision else OPERATION_DATA_MISSING
-        if refusal is not None:
-            messages.insert(0, refusal.message)
-        return _direct_answer("\n\n".join(messages), tuple(sources.values()), refusal=refusal)
+                if rule.answers_operation:
+                    decisions.add(rule.mode)
+        missing = [
+            OPERATION_DATA_MISSING if mode == "driving" else TOWING_DATA_MISSING
+            for mode in movement_modes(question)
+            if mode not in decisions
+        ]
+        return _direct_answer(
+            "\n\n".join([*(item.message for item in missing), *messages]),
+            tuple(sources.values()),
+            refusal=next(iter(missing), None),
+        )
 
     async def _search(self, turn: _Turn, query: str) -> _ToolResult:
         engine = turn.context.engine
@@ -1709,6 +1709,20 @@ class Agent:
             if isinstance(answer, Refusal)
             else answer
         )
+
+
+def _system_message(
+    prompt: str, memory: str, diagnosis_data: dict[str, JsonValue] | None
+) -> LLMMessage:
+    parts = [prompt]
+    if diagnosis_data is not None:
+        parts.extend((
+            "Результат выбранной проверки от приложения. Используй его, если он относится к вопросу.",
+            json.dumps(diagnosis_data, ensure_ascii=False),
+        ))
+    if memory:
+        parts.append(MEMORY_PROMPT)
+    return {"role": "system", "content": "\n".join(parts)}
 
 
 def _prescription_excerpts(

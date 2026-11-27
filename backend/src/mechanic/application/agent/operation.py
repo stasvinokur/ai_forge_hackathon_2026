@@ -1,7 +1,7 @@
 """Правила руководств для вопросов о перегоне и буксировке."""
 
 import re
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from mechanic.domain.models import Diagnosis, DiagnosisStatus, Evidence
 from mechanic.domain.rules.injection import sanitize_external_text
@@ -16,6 +16,8 @@ _DRIVING = re.compile(
     r"(?:выпуст\w*|выпуск\w*|вывести)\s+(?:машин\w*\s+)?(?:на\s+(?:линию|маршрут|рейс)|в\s+рейс))\b",
     re.IGNORECASE,
 )
+_UNDER_OWN_POWER = re.compile(r"\bсвоим\s+ходом\b", re.IGNORECASE)
+_ALTERNATIVE = re.compile(r"\b(?:или|либо)\b", re.IGNORECASE)
 _OVERHEATING = re.compile(r"\bперегрев\w*\b", re.IGNORECASE)
 _LOW_PRESSURE = re.compile(
     r"\b(?:низк\w*|паде\w*|аварийн\w*)\s+давлени\w*\s+масл\w*\b",
@@ -106,10 +108,14 @@ def with_source_mode(item: Evidence) -> Evidence:
     return item.model_copy(update={"source_mode": mode})
 
 
+type MovementMode = Literal["driving", "towing"]
+
+
 class OperationRule(NamedTuple):
     doc_id: str
     pages: tuple[int, ...]
     quote: str
+    mode: MovementMode = "driving"
     answers_operation: bool = True
 
 
@@ -118,6 +124,7 @@ _YAMZ236_TOWING = OperationRule(
     (65, 134),
     "Буксировка автомобиля на расстояние свыше 20 км без отсоединения карданного вала "
     "или выжима сцепления с включенной прямой передачей не допускается.",
+    mode="towing",
 )
 _OIL_PRESSURE = {
     "ЯМЗ-536": OperationRule(
@@ -156,20 +163,29 @@ def asks_about_operation(question: str) -> bool:
     )
 
 
+def movement_modes(question: str) -> tuple[MovementMode, ...]:
+    towing = _TOWING.search(question)
+    if towing is None:
+        return ("driving",)
+    if _UNDER_OWN_POWER.search(question) or any(
+        _DRIVING.search(part) and not _TOWING.search(part)
+        for part in _ALTERNATIVE.split(question)
+    ):
+        return ("driving", "towing")
+    return ("towing",)
+
+
 def operation_rules(
     engine: str, question: str, diagnosis: Diagnosis | None
 ) -> tuple[OperationRule, ...]:
-    towing = bool(_TOWING.search(question))
-    towing_only = towing and not re.search(
-        r"\bсвоим\s+ходом\b", question, re.IGNORECASE
-    )
+    modes = movement_modes(question)
     code = (
         diagnosis.anomaly_type
         if diagnosis is not None and diagnosis.status == DiagnosisStatus.ANOMALY
         else None
     )
     rules = []
-    if not towing_only:
+    if "driving" in modes:
         if engine in _ZMZ409_ENGINES and (
             _OVERHEATING.search(question) or code == "F03"
         ):
@@ -179,6 +195,6 @@ def operation_rules(
                 rules.append(_ZMZ409_OIL_PRESSURE)
             elif engine in _OIL_PRESSURE:
                 rules.append(_OIL_PRESSURE[engine])
-    if engine == "ЯМЗ-236М2" and towing:
+    if engine == "ЯМЗ-236М2" and "towing" in modes:
         rules.append(_YAMZ236_TOWING)
     return tuple(rules)
