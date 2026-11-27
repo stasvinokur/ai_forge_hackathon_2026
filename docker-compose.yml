@@ -44,6 +44,9 @@ services:
       DATABASE_PATH: /app/var/mechanic.sqlite
       INDEX_DIR: /app/index
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-none}
+      ADMIN_LOGIN: ${ADMIN_LOGIN:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       EMBED_BASE_URL: ${EMBED_BASE_URL:-http://host.docker.internal:11434}
       PARTS_SEARCH_ENABLED: "${PARTS_SEARCH_ENABLED:-true}"
       SEARXNG_URL: http://searxng:8080
